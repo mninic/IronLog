@@ -2,15 +2,64 @@
    Serve a due cose: rende l'app installabile come PWA e permette di
    notificare il fine recupero via registration.showNotification(), che e'
    l'unico modo che funziona nella PWA installata su Android.
-   Nessuna gestione di cache: l'app vive su Supabase e su CDN, cacherebbe
-   solo vecchie versioni. */
+   Cache "prima la rete": i file dell'app arrivano sempre freschi dal home
+   server; solo se il server non risponde (Tailscale spento, niente segnale)
+   si usa l'ultima copia salvata, cosi' l'app si apre comunque e lavora in
+   locale. Le chiamate /api/ non passano mai dalla cache. */
+
+var CACHE = 'ironlog-shell-v1';
+var NET_TIMEOUT_MS = 4000;
 
 self.addEventListener('install', function () {
   self.skipWaiting();
 });
 
 self.addEventListener('activate', function (event) {
-  event.waitUntil(self.clients.claim());
+  event.waitUntil(
+    caches.keys().then(function (keys) {
+      return Promise.all(keys.filter(function (k) { return k !== CACHE; })
+        .map(function (k) { return caches.delete(k); }));
+    }).then(function () { return self.clients.claim(); })
+  );
+});
+
+self.addEventListener('fetch', function (event) {
+  var req = event.request;
+  if (req.method !== 'GET') return;
+  var url = new URL(req.url);
+  if (url.origin !== self.location.origin) return;
+  if (url.pathname.indexOf('/api/') === 0) return;
+  // solo i file dell'app (stessa cartella del service worker)
+  var scope = new URL(self.registration.scope).pathname;
+  if (url.pathname.indexOf(scope) !== 0) return;
+
+  event.respondWith(new Promise(function (resolve) {
+    var done = false;
+    function fromCache() {
+      return caches.match(req, { ignoreSearch: true }).then(function (hit) {
+        if (hit || req.mode !== 'navigate') return hit;
+        return caches.match(scope).then(function (h) { return h || caches.match(scope + 'index.html'); });
+      });
+    }
+    var timer = setTimeout(function () {
+      fromCache().then(function (hit) { if (hit && !done) { done = true; resolve(hit); } });
+    }, NET_TIMEOUT_MS);
+    fetch(req).then(function (res) {
+      clearTimeout(timer);
+      if (res && res.ok) {
+        var copy = res.clone();
+        caches.open(CACHE).then(function (c) { return c.put(req, copy); });
+      }
+      if (!done) { done = true; resolve(res); }
+    }).catch(function () {
+      clearTimeout(timer);
+      fromCache().then(function (hit) {
+        if (done) return;
+        done = true;
+        resolve(hit || Response.error());
+      });
+    });
+  }));
 });
 
 // Toccare la notifica porta la finestra in primo piano
@@ -26,8 +75,8 @@ self.addEventListener('notificationclick', function (event) {
   );
 });
 
-/* Entry point per eventuali push dal server (oggi non usato, ma se in futuro
-   arriva un push reale la notifica viene comunque mostrata). */
+/* Push dal home server (fine recupero programmato con l'app chiusa o il
+   telefono bloccato). */
 self.addEventListener('push', function (event) {
   var data = {};
   try {

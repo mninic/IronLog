@@ -11,8 +11,7 @@
 <link rel="icon" type="image/png" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-192.png">
 <title>IronLog</title>
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js"></script>
+<script src="chart.umd.min.js"></script>
 <style>
 :root {
   --bg:#0a0a0a; --bg2:#111111; --bg3:#1a1a1a; --bg4:#222222;
@@ -384,14 +383,10 @@ select.input{appearance:none}
     <button class="btn btn-ghost btn-full" onclick="runSchedaCheck(true)">🔎 Controlla schede</button>
   </div>
   <div class="card">
-    <div class="card-title">☁️ Account & Sync</div>
+    <div class="card-title">☁️ Home server & Sync</div>
     <div id="profilo-account-info" style="font-size:13px;color:var(--text2);margin-bottom:8px"></div>
     <div id="profilo-sync-version" style="font-size:12px;color:var(--text3);margin-bottom:14px"></div>
-    <div id="profilo-db-warning" style="display:none;font-size:12px;color:var(--text2);background:rgba(255,159,67,0.12);border:1px solid rgba(255,159,67,0.4);border-radius:var(--radius-sm);padding:10px;margin-bottom:14px">
-      <b style="color:var(--text)">Aggiornamento database richiesto</b><br>
-      La colonna <code>version</code> non è presente: il controllo dei conflitti resta disattivato. Esegui l'SQL del Blocco B su Supabase e riapri l'app.
-    </div>
-    <button class="btn btn-ghost btn-full" onclick="authLogout()" style="color:#ff4757;border-color:#ff4757;margin-bottom:0">Esci dall'account</button>
+    <button class="btn btn-ghost btn-full" onclick="authLogout()" style="color:#ff4757;border-color:#ff4757;margin-bottom:0">Scollega dal server</button>
   </div>
   <div class="card">
     <div class="card-title">💾 Backup dati</div>
@@ -533,10 +528,9 @@ select.input{appearance:none}
   <div id="auth-error" style="display:none;background:rgba(255,71,71,0.15);border:1px solid #ff4757;border-radius:10px;padding:10px 14px;font-size:13px;color:#ff4757;width:100%;max-width:360px;margin-bottom:16px;text-align:center"></div>
 
   <div style="width:100%;max-width:360px;display:flex;flex-direction:column;gap:12px">
-    <input class="input" id="auth-email" type="email" placeholder="Email" autocomplete="email" style="font-size:16px">
-    <input class="input" id="auth-password" type="password" placeholder="Password" autocomplete="current-password" style="font-size:16px">
-    <button class="btn btn-primary btn-full" id="auth-login-btn" style="font-size:16px;padding:14px">Accedi</button>
-    <button class="btn btn-ghost btn-full" id="auth-register-btn" style="font-size:15px">Crea account</button>
+    <div style="font-size:13px;color:var(--text2);text-align:center;line-height:1.5">Collega l'app al tuo home server.<br>Il codice di accesso è il valore <code>token</code> nel file <code>config.json</code> del server.</div>
+    <input class="input" id="auth-token" type="password" placeholder="Codice di accesso" autocomplete="off" autocapitalize="off" spellcheck="false" style="font-size:16px">
+    <button class="btn btn-primary btn-full" id="auth-login-btn" style="font-size:16px;padding:14px">Collegati</button>
   </div>
 
   <div id="auth-loading" style="display:none;margin-top:24px;color:var(--text2);font-size:14px">⏳ Caricamento...</div>
@@ -971,7 +965,7 @@ select.input{appearance:none}
     <div style="font-size:40px;text-align:center;margin-bottom:8px">⚠️</div>
     <div class="modal-title" style="text-align:center">Conflitto di sincronizzazione</div>
     <div id="sync-conflict-info"></div>
-    <button class="btn btn-primary btn-full" style="margin-bottom:10px" onclick="resolveSyncConflict('cloud')">Usa i dati del cloud</button>
+    <button class="btn btn-primary btn-full" style="margin-bottom:10px" onclick="resolveSyncConflict('cloud')">Usa i dati del server</button>
     <button class="btn btn-secondary btn-full" style="margin-bottom:10px" onclick="resolveSyncConflict('local')">Mantieni questo dispositivo</button>
     <button class="btn btn-ghost btn-full" onclick="resolveSyncConflict('later')">Decidi più tardi</button>
   </div>
@@ -2601,15 +2595,34 @@ function findExercise(id) {
 }
 
 // ============================================================
-// SUPABASE
+// HOME SERVER (API /api/ironlog/... sullo stesso indirizzo dell'app)
 // ============================================================
-const SUPA_URL = "https://tfjmavyilloopibmgbyl.supabase.co";
-const SUPA_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InRmam1hdnlpbGxvb3BpYm1nYnlsIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODcwMTgwOTksImV4cCI6MjEwMjU5NDA5OX0.AjDDu5Fwsa4H4cK8zOswd0iMMP3cESkRMkqIUP5Trgc";
-let supa;
-try {
-  supa = window.supabase.createClient(SUPA_URL, SUPA_KEY);
-} catch(e) {
-  console.error('Supabase SDK non caricato:', e);
+// Lo stato vive in un documento versionato del home server:
+//   GET /api/ironlog/doc/state  -> {version, updatedAt, data}  (404 = vuoto)
+//   PUT /api/ironlog/doc/state  body {data, baseVersion}       (409 = conflitto)
+// Il "codice di accesso" e' il token di config.json del server.
+const HOME_API = '/api/ironlog';
+const DOC_URL = HOME_API + '/doc/state';
+const TOKEN_KEY = 'ironlog_server_token';
+const HOME_USER = { id: 'home', email: 'home server' };
+function _getToken() { try { return localStorage.getItem(TOKEN_KEY) || ''; } catch(e) { return ''; } }
+function _setToken(t) { try { if (t) localStorage.setItem(TOKEN_KEY, t); else localStorage.removeItem(TOKEN_KEY); } catch(e) {} }
+function _apiHeaders(extra, token) {
+  var h = { 'Authorization': 'Bearer ' + (token || _getToken()) };
+  if (extra) for (var k in extra) h[k] = extra[k];
+  return h;
+}
+async function _apiFetch(url, opts, token) {
+  opts = opts || {};
+  opts.headers = _apiHeaders(opts.headers, token);
+  opts.cache = 'no-store';
+  try { return await fetch(url, opts); }
+  catch(e) { throw new Error('Server non raggiungibile: controlla la connessione / Tailscale'); }
+}
+async function _apiError(r) {
+  var m = ''; try { m = (await r.json()).error || ''; } catch(e) {}
+  if (r.status === 401) return 'Codice di accesso non valido (401)';
+  return 'Errore server ' + r.status + (m ? ': ' + m : '');
 }
 let currentUser = null;
 let syncPending = false;
@@ -2632,7 +2645,7 @@ var _cloudVersion = null;             // ultima version letta o scritta
 var _cloudRowExists = false;          // esiste gia' una riga su user_data?
 var _localDirty = false;              // ci sono modifiche locali non caricate
 var _lastUploadedVersion = 0;         // per ignorare l'eco realtime
-var _versioningAvailable = true;      // false finche' la colonna non esiste
+var _versioningAvailable = true;      // il server versiona sempre i documenti
 var _versionConflict = null;          // {cloudState, cloudVersion, cloudSessions, reason}
 var _syncedVersion = null;            // version a cui questo dispositivo è allineato
 
@@ -2742,12 +2755,14 @@ function updateCloudBanner() {
     body = 'Un altro dispositivo ha salvato dati più recenti. Scegli quale versione tenere prima di continuare.';
     label = 'Risolvi';
   } else if (cloudBlocked) {
-    title = '☁️ Cloud non raggiunto';
-    body = 'Sincronizzazione sospesa: i dati locali restano intatti. Riprova quando la connessione torna disponibile.';
+    title = '☁️ Server non raggiunto';
+    body = /\(401\)/.test(cloudReadError || '')
+      ? 'Il codice di accesso non è più valido. Vai in Profilo → Scollega dal server e ricollegati: i dati locali restano intatti.'
+      : 'Sincronizzazione sospesa: i dati locali restano intatti. Controlla Tailscale e riprova.';
     label = 'Riprova';
   } else if (_uploadBlockedByGuard) {
     title = '⚠️ Upload bloccato';
-    body = 'Il cloud contiene più sessioni di questo dispositivo. Controlla i dati prima di sovrascrivere.';
+    body = 'Il server contiene più sessioni di questo dispositivo. Controlla i dati prima di sovrascrivere.';
     label = 'Controlla';
   } else {
     title = '⏳ Modifiche non sincronizzate';
@@ -2797,7 +2812,7 @@ function showSyncConflictModal() {
     var cloudN = _versionConflict.cloudSessions;
     info.innerHTML =
       '<div style="font-size:13px;color:var(--text2);line-height:1.5;margin-bottom:16px">' +
-        'Il cloud è alla <b style="color:var(--text)">versione ' + _versionConflict.cloudVersion + '</b> con ' +
+        'Il server è alla <b style="color:var(--text)">versione ' + _versionConflict.cloudVersion + '</b> con ' +
         '<b style="color:var(--text)">' + cloudN + '</b> session' + (cloudN === 1 ? 'e' : 'i') + '.<br>' +
         'Questo dispositivo ha <b style="color:var(--text)">' + localN + '</b> session' + (localN === 1 ? 'e' : 'i') +
         ' e modifiche non ancora caricate.<br><br>' +
@@ -2826,7 +2841,7 @@ function resolveSyncConflict(choice) {
       _versionConflict = null;
       _clearSyncPending();
       _refreshVisiblePage();
-      showToast('Dati del cloud ripristinati');
+      showToast('Dati del server ripristinati');
     } else {
       // La riga non esiste più: il locale può essere reinserito.
       _versionConflict = null;
@@ -2877,7 +2892,7 @@ async function syncToCloud() {
   // Guardia anti-perdita: non sovrascrivere il cloud con meno sessioni.
   // Si bypassa solo dopo una decisione esplicita (eliminazione, import, ripristino).
   if (!_forceUploadApproved && _knownCloudSessions != null && _knownCloudSessions > 0 && localCount < _knownCloudSessions) {
-    var proceed = confirm('Il cloud contiene ' + _knownCloudSessions + ' sessioni, questo dispositivo ' + localCount + '.\n\nPossibile perdita di dati. Vuoi caricare comunque i dati locali?');
+    var proceed = confirm('Il server contiene ' + _knownCloudSessions + ' sessioni, questo dispositivo ' + localCount + '.\n\nPossibile perdita di dati. Vuoi caricare comunque i dati locali?');
     if (!proceed) {
       _uploadBlockedByGuard = true;
       _markSyncPending();
@@ -2949,76 +2964,32 @@ async function syncToCloud() {
 // - altrimenti update condizionato a version = ultima letta, poi incrementa
 // - se l'update non tocca righe, restituisce {conflict:true, fresh}
 async function _writeCloudState(toSave, now) {
-  if (!_versioningAvailable) {
-    // Colonna version non ancora presente: comportamento precedente.
-    var up = await supa.from('user_data').upsert({
-      user_id: currentUser.id,
-      state: toSave,
-      updated_at: now
-    }, { onConflict: 'user_id' });
-    if (up.error) throw up.error;
-    return { ok: true, version: null };
-  }
-
   // Se non conosciamo la version, rileggiamo prima di scrivere.
   if (_cloudVersion === null) {
     var first = await loadFromCloud();
     if (first.status === 'error') throw new Error(first.error || 'Errore di lettura');
-    _stampCloudVersion(first.status === 'empty' ? 0 : first.version, first.status !== 'empty');
   }
-
-  // La lettura può aver scoperto che la colonna non esiste.
-  if (!_versioningAvailable) {
-    var upLegacy = await supa.from('user_data').upsert({
-      user_id: currentUser.id,
-      state: toSave,
-      updated_at: now
-    }, { onConflict: 'user_id' });
-    if (upLegacy.error) throw upLegacy.error;
-    return { ok: true, version: null };
-  }
-
-  if (!_cloudRowExists) {
-    var ins = await supa.from('user_data').insert({
-      user_id: currentUser.id,
-      state: toSave,
-      updated_at: now,
-      version: 1
-    }).select('version').single();
-    if (ins.error) {
-      // Riga creata nel frattempo da un altro dispositivo.
-      if (String(ins.error.code || '') === '23505') {
-        var freshIns = await loadFromCloud();
-        return { conflict: true, fresh: freshIns };
-      }
-      throw ins.error;
-    }
-    return { ok: true, version: parseInt(ins.data.version,10) };
-  }
-
-  var seen = _cloudVersion;
-  var upd = await supa.from('user_data').update({
-    state: toSave,
-    updated_at: now,
-    version: seen + 1
-  }).eq('user_id', currentUser.id)
-    .eq('version', seen)
-    .select('version');
-
-  if (upd.error) throw upd.error;
-  if (!upd.data || upd.data.length === 0) {
-    // Nessuna riga aggiornata: qualcun altro ha scritto nel frattempo.
+  var base = _cloudRowExists ? _cloudVersion : null;
+  var r = await _apiFetch(DOC_URL, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ data: toSave, baseVersion: base })
+  });
+  if (r.status === 409) {
+    // Un altro dispositivo ha scritto nel frattempo.
     var fresh = await loadFromCloud();
     return { conflict: true, fresh: fresh };
   }
-  return { ok: true, version: parseInt(upd.data[0].version,10) };
+  if (!r.ok) throw new Error(await _apiError(r));
+  var j = await r.json();
+  return { ok: true, version: parseInt(j.version, 10) };
 }
 
 async function _handleVersionConflict(fresh) {
   if (!fresh || fresh.status === 'error') {
     cloudBlocked = true;
     _markSyncPending();
-    showSyncIndicator('⚠️ Cloud non raggiunto');
+    showSyncIndicator('⚠️ Server non raggiunto');
     _scheduleCloudRetry();
     return;
   }
@@ -3040,75 +3011,29 @@ async function _handleVersionConflict(fresh) {
 // Un errore di rete NON è "nessun dato": senza questa distinzione l'app
 // poteva creare i template di default e sovrascrivere il cloud.
 async function loadFromCloud() {
-  if (!currentUser) return {status:'error', error:'Utente non autenticato'};
+  if (!currentUser) return {status:'error', error:'Server non collegato'};
   try {
-    var data, error;
-    var withVersion = _versioningAvailable;
-    if (withVersion) {
-      var q1 = await supa
-        .from('user_data')
-        .select('state, updated_at, version')
-        .eq('user_id', currentUser.id)
-        .single();
-      data = q1.data; error = q1.error;
-      if (error && _isMissingVersionError(error)) {
-        // SQL del Blocco B non ancora eseguito: si continua senza versioning.
-        _versioningAvailable = false;
-        withVersion = false;
-        error = null;
-        var q2 = await supa
-          .from('user_data')
-          .select('state, updated_at')
-          .eq('user_id', currentUser.id)
-          .single();
-        data = q2.data; error = q2.error;
-      }
-    } else {
-      var q3 = await supa
-        .from('user_data')
-        .select('state, updated_at')
-        .eq('user_id', currentUser.id)
-        .single();
-      data = q3.data; error = q3.error;
+    var r = await _apiFetch(DOC_URL, {});
+    if (r.status === 404) {
+      // Nessun documento ancora salvato: il cloud e' vuoto, non e' un errore.
+      _stampCloudVersion(0, false);
+      return {status:'empty', version:0, rowExists:false};
     }
-
-    if (error) {
-      var code = String(error.code || '');
-      var msg  = String(error.message || '');
-      // PGRST116 = .single() con zero righe: il cloud è vuoto, non è un errore.
-      if (code === 'PGRST116' || /0 rows|no rows/i.test(msg)) {
-        _stampCloudVersion(0, false);
-        return {status:'empty', version:0, rowExists:false};
-      }
-      return {status:'error', error:msg || code || 'Errore di lettura'};
-    }
-
-    var ver = (withVersion && data && data.version != null) ? parseInt(data.version,10) : null;
-    if (!data || !data.state) {
-      // La riga esiste ma non ha ancora uno state valido.
-      _stampCloudVersion(ver == null ? 0 : ver, true);
-      return {status:'ok', state:{}, last_updated:null, version:ver, rowExists:true};
-    }
-    _stampCloudVersion(ver == null ? 0 : ver, true);
+    if (!r.ok) return {status:'error', error: await _apiError(r)};
+    var j = await r.json();
+    var ver = j.version != null ? parseInt(j.version, 10) : 0;
+    _stampCloudVersion(ver, true);
+    var st = (j.data && typeof j.data === 'object') ? j.data : {};
     return {
       status: 'ok',
-      state: data.state,
-      // Prefer the timestamp stored inside the payload (more accurate);
-      // fall back to the updated_at column. Resta solo informativo.
-      last_updated: (data.state && data.state.last_updated) || data.updated_at || null,
+      state: st,
+      last_updated: st.last_updated || j.updatedAt || null,
       version: ver,
       rowExists: true
     };
   } catch(e) {
     return {status:'error', error:(e && e.message) || 'Errore di rete'};
   }
-}
-
-function _isMissingVersionError(err) {
-  if (!err) return false;
-  var code = String(err.code || '');
-  var msg  = String(err.message || '');
-  return code === '42703' || /column .*version.* does not exist/i.test(msg);
 }
 
 function _readLocalState() {
@@ -3218,13 +3143,12 @@ async function retryCloudNow() {
   if (!currentUser) return;
   clearTimeout(_cloudRetryTimer);
   showSyncIndicator('⏳ Riconnessione...');
-  _versioningAvailable = true;   // se l'SQL è stato appena eseguito, attivalo
   var res = await loadFromCloud();
   cloudReadStatus = res.status;
   cloudReadError = res.error || '';
   if (res.status === 'error') {
     cloudBlocked = true;
-    showSyncIndicator('⚠️ Cloud non raggiunto');
+    showSyncIndicator('⚠️ Server non raggiunto');
     updateCloudBanner();
     _scheduleCloudRetry();
     return;
@@ -3283,43 +3207,25 @@ function _applyState(p) {
   state.last_updated    = p.last_updated    || null;
 }
 
-// Auth functions
+// Collegamento al server: il codice di accesso viene verificato con /api/health
 async function authLogin() {
-  if (!supa) { _authError('Errore caricamento SDK. Ricarica la pagina.'); return; }
-  var email = document.getElementById('auth-email').value.trim();
-  var password = document.getElementById('auth-password').value;
-  if (!email || !password) { _authError('Inserisci email e password'); return; }
+  var token = document.getElementById('auth-token').value.trim();
+  if (!token) { _authError('Inserisci il codice di accesso'); return; }
   _authSetLoading(true);
   try {
-  var { data, error } = await supa.auth.signInWithPassword({ email, password });
-  if (error) { _authError(error.message); _authSetLoading(false); return; }
-  await _onLogin(data.user);
-  } catch(e) { _authError('Errore di rete. Riprova.'); _authSetLoading(false); }
-}
-
-async function authRegister() {
-  if (!supa) { _authError('Errore caricamento SDK. Ricarica la pagina.'); return; }
-  var email = document.getElementById('auth-email').value.trim();
-  var password = document.getElementById('auth-password').value;
-  if (!email) { _authError('Inserisci la tua email'); return; }
-  if (password.length < 6) { _authError('Password minima 6 caratteri'); return; }
-  _authSetLoading(true);
-  try {
-    var { data, error } = await supa.auth.signUp({ email, password });
-    if (error) { _authError(error.message); _authSetLoading(false); return; }
-    // signUp potrebbe richiedere conferma email — gestisci entrambi i casi
-    if (data.user && data.user.id) {
-      await _onLogin(data.user);
-    } else {
-      _authSetLoading(false);
-      _authError("Controlla la tua email per confermare l'account, poi accedi.");
-    }
-  } catch(e) { _authError('Errore di rete. Riprova.'); _authSetLoading(false); }
+    var r = await _apiFetch('/api/health', {}, token);
+    if (!r.ok) { _authError(await _apiError(r)); return; }
+    _setToken(token);
+    await _onLogin(HOME_USER);
+  } catch(e) { _authError((e && e.message) || 'Errore di rete. Riprova.'); }
 }
 
 async function authLogout() {
-  if (_realtimeChannel) { supa.removeChannel(_realtimeChannel); _realtimeChannel = null; }
-  await supa.auth.signOut();
+  if (_versionConflict || syncPending || _localDirty) {
+    if (!confirm('Ci sono modifiche non ancora salvate sul server. Scollegare comunque?')) return;
+  }
+  _stopPolling();
+  _setToken('');
   currentUser = null;
   clearTimeout(_cloudRetryTimer);
   _clearSyncPending();
@@ -3333,74 +3239,65 @@ async function authLogout() {
   _setLocalDirty(false);
   updateCloudBanner();
   document.getElementById('auth-overlay').style.display = 'flex';
-  document.getElementById('auth-email').value = '';
-  document.getElementById('auth-password').value = '';
+  document.getElementById('auth-token').value = '';
   document.getElementById('auth-error').style.display = 'none';
 }
 
-let _realtimeChannel = null;
+// Aggiornamenti da altri dispositivi: il server non ha un canale realtime,
+// quindi l'app lo interroga ogni 15 s (e quando torna in primo piano).
+// If-None-Match con la version nota: se non e' cambiato nulla risponde 304.
+var POLL_MS = 15000;
+var _pollTimer = null;
+var _pollBusy = false;
+
+function _stopPolling() { clearInterval(_pollTimer); _pollTimer = null; }
 
 function _subscribeRealtime() {
-  if (!currentUser || !supa) return;
-  // Unsubscribe from any previous channel
-  if (_realtimeChannel) {
-    supa.removeChannel(_realtimeChannel);
-    _realtimeChannel = null;
+  if (!currentUser) return;
+  _stopPolling();
+  _pollTimer = setInterval(_pollServer, POLL_MS);
+}
+
+async function _pollServer() {
+  if (!currentUser || cloudBlocked || _syncInFlight || _pollBusy) return;
+  if (document.visibilityState !== 'visible') return;
+  _pollBusy = true;
+  try {
+    var h = {};
+    if (_cloudRowExists && _cloudVersion != null) h['If-None-Match'] = '"' + _cloudVersion + '"';
+    var r = await _apiFetch(DOC_URL, { headers: h });
+    if (r.status !== 200) return;          // 304 = invariato, 404 = vuoto, errori: riprova dopo
+    if (_syncInFlight) return;             // un nostro upload e' partito nel frattempo
+    var j = await r.json();
+    _onRemoteState(j.data, j.version != null ? parseInt(j.version, 10) : null);
+  } catch(e) {
+    // offline: ci pensa il prossimo giro
+  } finally {
+    _pollBusy = false;
   }
-  _realtimeChannel = supa
-    .channel('user_data_changes')
-    .on('postgres_changes', {
-      event: 'UPDATE',
-      schema: 'public',
-      table: 'user_data',
-      filter: 'user_id=eq.' + currentUser.id
-    }, function(payload) {
-      // Another device updated our row — reload state from the payload.
-      var p = payload.new && payload.new.state;
-      if (!p) return;
-      // Durante un nostro upload lasciamo finire il controllo di versione.
-      if (_syncInFlight) return;
+}
 
-      var incomingV = (payload.new && payload.new.version != null) ? parseInt(payload.new.version,10) : null;
+function _onRemoteState(p, incomingV) {
+  if (!p || incomingV == null || !isFinite(incomingV)) return;
+  if (incomingV <= _lastUploadedVersion) return;                     // eco del nostro upload
+  if (_cloudVersion != null && incomingV <= _cloudVersion) return;   // già visto
 
-      if (_versioningAvailable && incomingV != null && isFinite(incomingV)) {
-        // La version sostituisce il confronto dei timestamp.
-        if (incomingV <= _lastUploadedVersion) return;          // eco del nostro upload
-        if (_cloudVersion != null && incomingV <= _cloudVersion) return; // già visto
+  if (_localDirty) {
+    // Non sovrascrivere modifiche locali non ancora caricate.
+    _stampCloudVersion(incomingV, true);
+    _openVersionConflict(p, incomingV, 'realtime');
+    return;
+  }
 
-        if (_localDirty) {
-          // Non sovrascrivere modifiche locali non ancora caricate.
-          _stampCloudVersion(incomingV, true);
-          _openVersionConflict(p, incomingV, 'realtime');
-          return;
-        }
-
-        _applyState(p);
-        _stampCloudVersion(incomingV, true);
-        _setLocalDirty(false);
-        _saveToLocal();
-        setKnownCloudSessions((p.sessions || []).length);
-        _clearSyncPending();
-        updateCloudBanner();
-        _refreshVisiblePage();
-        showSyncIndicator('🔄 Aggiornato');
-        return;
-      }
-
-      // Fallback senza versioning: comportamento precedente basato sul tempo.
-      var incomingTs = new Date(p.last_updated || 0).getTime();
-      var currentTs  = new Date(state.last_updated || 0).getTime();
-      if (incomingTs <= _lastUploadedTs) return;
-      if (incomingTs <= currentTs) return;
-      _applyState(p);
-      _saveToLocal();
-      setKnownCloudSessions((p.sessions || []).length);
-      _clearSyncPending();
-      updateCloudBanner();
-      _refreshVisiblePage();
-      showSyncIndicator('🔄 Aggiornato');
-    })
-    .subscribe();
+  _applyState(p);
+  _stampCloudVersion(incomingV, true);
+  _setLocalDirty(false);
+  _saveToLocal();
+  setKnownCloudSessions((p.sessions || []).length);
+  _clearSyncPending();
+  updateCloudBanner();
+  _refreshVisiblePage();
+  showSyncIndicator('🔄 Aggiornato');
 }
 
 async function _onLogin(user) {
@@ -3411,7 +3308,6 @@ async function _onLogin(user) {
   _uploadBlockedByGuard = false;
   _forceUploadApproved = false;
   _versionConflict = null;
-  _versioningAvailable = true;   // riprova a leggere la colonna version
   _clearSyncPending();
 
   // Read both sources BEFORE applying either one.
@@ -3427,7 +3323,7 @@ async function _onLogin(user) {
   if (cloudBlocked) {
     if (localParsed) _applyState(localParsed);
     _markSyncPending();
-    showSyncIndicator('⚠️ Cloud non raggiunto');
+    showSyncIndicator('⚠️ Server non raggiunto');
     _scheduleCloudRetry();
   } else {
     await _reconcileCloud(cloudResult, localParsed);
@@ -3451,7 +3347,6 @@ function _authError(msg) {
 function _authSetLoading(on) {
   document.getElementById('auth-loading').style.display = on ? 'block' : 'none';
   document.getElementById('auth-login-btn').disabled = on;
-  document.getElementById('auth-register-btn').disabled = on;
 }
 
 // ============================================================
@@ -5556,14 +5451,14 @@ function ensureNotificationPermission() {
 
 // Notifica di fine riposo via SERVER (Web Push) — l'unico modo che funziona
 // con il telefono bloccato: li' la pagina JS e' sospesa e i timer non
-// scattano, ma il push arriva comunque via FCM/APNs.
-// Flusso: qui iscriviamo il dispositivo e programminiamo un job con
-// l'orario esatto di fine riposo; pg_cron (server) lo spedisce alla
-// scadenza. Funziona anche con l'app chiusa.
+// scattano, ma il push arriva comunque via FCM/APNs/Mozilla.
+// Flusso: qui iscriviamo il dispositivo e chiediamo al home server di
+// spedire il push all'orario esatto di fine riposo. Funziona anche con
+// l'app chiusa. La chiave VAPID pubblica arriva dal server.
 // Richiede: permesso notifiche + app installata come PWA su iOS 16.4+.
-const PUSH_FN = 'push'; // Edge Function Supabase
-const VAPID_PUBLIC_KEY = 'BAR7Zkow4rT1O3IGn7KBVB0AQ2fLkHTZ3urO-K7uyFTYZp45VadCNFW6hf8ECcq-VS7r404yG2r_yPif5s8If0Q';
+const PUSH_API = HOME_API + '/push';
 let pushEndpoint = null; // endpoint di questo dispositivo, dopo subscribe
+let _vapidKey = null;
 
 function _urlBase64ToUint8Array(base64String) {
   var padding = '='.repeat((4 - base64String.length % 4) % 4);
@@ -5572,26 +5467,51 @@ function _urlBase64ToUint8Array(base64String) {
   return Uint8Array.from(rawData, function(c){ return c.charCodeAt(0); });
 }
 
+function _sameKey(buf, u8) {
+  if (!buf) return false;
+  var a = new Uint8Array(buf);
+  if (a.length !== u8.length) return false;
+  for (var i = 0; i < a.length; i++) if (a[i] !== u8[i]) return false;
+  return true;
+}
+
+function _pushPost(action, body) {
+  return _apiFetch(PUSH_API + '/' + action, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  });
+}
+
 // Registra/aggiorna la subscription sul server. Idempotente.
 async function pushEnsureSubscription() {
   if (pushEndpoint) return pushEndpoint;
-  if (!supa || !('serviceWorker' in navigator) || !('PushManager' in window)) return null;
+  if (!currentUser || !('serviceWorker' in navigator) || !('PushManager' in window)) return null;
   if (!('Notification' in window) || Notification.permission !== 'granted') return null;
   try {
     var reg = await navigator.serviceWorker.getRegistration();
     if (!reg) return null;
+    if (!_vapidKey) {
+      var kr = await _apiFetch(PUSH_API + '/key', {});
+      if (!kr.ok) return null;
+      _vapidKey = (await kr.json()).publicKey;
+      if (!_vapidKey) return null;
+    }
+    var appKey = _urlBase64ToUint8Array(_vapidKey);
     var sub = await reg.pushManager.getSubscription();
+    // Una subscription fatta con un'altra chiave (es. la vecchia di Supabase)
+    // non e' utilizzabile dal server: va rifatta.
+    if (sub && sub.options && sub.options.applicationServerKey &&
+        !_sameKey(sub.options.applicationServerKey, appKey)) {
+      try { await sub.unsubscribe(); } catch (e) {}
+      sub = null;
+    }
     if (!sub) {
-      sub = await reg.pushManager.subscribe({
-        userVisibleOnly: true,
-        applicationServerKey: _urlBase64ToUint8Array(VAPID_PUBLIC_KEY)
-      });
+      sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: appKey });
     }
     var j = sub.toJSON();
-    var { error } = await supa.functions.invoke(PUSH_FN, {
-      body: { action: 'subscribe', endpoint: j.endpoint, keys: j.keys }
-    });
-    if (error) return null;
+    var r = await _pushPost('subscribe', { endpoint: j.endpoint, keys: j.keys });
+    if (!r.ok) return null;
     pushEndpoint = j.endpoint;
     return pushEndpoint;
   } catch (e) { return null; }
@@ -5603,38 +5523,31 @@ async function pushScheduleRest() {
   var ep = await pushEnsureSubscription();
   if (!ep) return;
   try {
-    await supa.functions.invoke(PUSH_FN, {
-      body: {
-        action: 'schedule',
-        endpoint: ep,
-        fire_at: new Date(restEndTime).toISOString(),
-        payload: {
-          title: 'IronLog — Recupero terminato!',
-          body: 'Pronto per la prossima serie 💪',
-          tag: 'ironlog-rest'
-        }
+    await _pushPost('schedule', {
+      endpoint: ep,
+      fireAt: new Date(restEndTime).toISOString(),
+      payload: {
+        title: 'IronLog — Recupero terminato!',
+        body: 'Pronto per la prossima serie 💪',
+        tag: 'ironlog-rest'
       }
     });
   } catch (e) {} // offline o errore server: la notifica locale resta comunque
 }
 
-// Annulla il job (riposo saltato, sessione finita, riposo giu' scaduto
+// Annulla il push (riposo saltato, sessione finita, riposo gia' scaduto
 // localmente). Best effort: se il server ha gia' spedito, lo stesso tag
 // 'ironlog-rest' sostituisce la notifica invece di duplicarla.
 function pushCancelRest() {
-  if (!supa) return;
+  if (!currentUser) return;
   if (pushEndpoint) {
-    try {
-      supa.functions.invoke(PUSH_FN, { body: { action: 'cancel', endpoint: pushEndpoint } });
-    } catch (e) {}
+    _pushPost('cancel', { endpoint: pushEndpoint }).catch(function(){});
     return;
   }
   // a boot l'endpoint non e' ancora noto: risolvilo, poi cancella
   pushEnsureSubscription().then(function(ep) {
     if (!ep) return;
-    try {
-      supa.functions.invoke(PUSH_FN, { body: { action: 'cancel', endpoint: ep } });
-    } catch (e) {}
+    _pushPost('cancel', { endpoint: ep }).catch(function(){});
   });
 }
 
@@ -6619,7 +6532,7 @@ function confirmDeleteSession() {
 // ============================================================
 // PROFILO
 // ============================================================
-var APP_VERSION = '4.15.0';
+var APP_VERSION = '5.0.0';
 function renderAppDiag() {
   var el = document.getElementById('app-diag');
   var verEl = document.getElementById('app-version');
@@ -6693,15 +6606,13 @@ function renderProfilo() {
   renderAutoAdviceChips();
   document.getElementById('profile-name').value=state.profile.name||'Atleta';
   var accEl = document.getElementById('profilo-account-info');
-  if (accEl) accEl.textContent = currentUser ? ('✅ Connesso come ' + currentUser.email) : '';
+  if (accEl) accEl.textContent = currentUser ? ('✅ Collegato al home server (' + location.host + ')') : '';
   var syncEl = document.getElementById('profilo-sync-version');
   if (syncEl) {
     if (!currentUser) syncEl.textContent = '';
-    else if (_cloudVersion === null) syncEl.textContent = 'Versione dati cloud: non disponibile';
-    else syncEl.textContent = 'Versione dati cloud: ' + _cloudVersion + (syncPending ? ' · modifiche in coda' : '');
+    else if (_cloudVersion === null) syncEl.textContent = 'Versione dati server: non disponibile';
+    else syncEl.textContent = 'Versione dati server: ' + _cloudVersion + (syncPending ? ' · modifiche in coda' : '');
   }
-  var dbWarn = document.getElementById('profilo-db-warning');
-  if (dbWarn) dbWarn.style.display = (currentUser && !_versioningAvailable) ? 'block' : 'none';
   document.querySelectorAll('#unit-chips .chip').forEach(function(c){c.classList.toggle('selected',c.textContent===state.profile.unit);});
   // Populate PR dropdown with exercises that have history
   var prs=calcPRs();
@@ -7660,10 +7571,8 @@ function _initApp() {
 (function wireAuthButtons() {
   function attach() {
     var loginBtn = document.getElementById('auth-login-btn');
-    var registerBtn = document.getElementById('auth-register-btn');
-    var pwdField = document.getElementById('auth-password');
+    var pwdField = document.getElementById('auth-token');
     if (loginBtn) loginBtn.addEventListener('click', authLogin);
-    if (registerBtn) registerBtn.addEventListener('click', authRegister);
     if (pwdField) pwdField.addEventListener('keydown', function(e) {
       if (e.key === 'Enter') authLogin();
     });
@@ -7677,10 +7586,10 @@ function _initApp() {
 
 // ── Boot: check existing session, then show auth or auto-login ──────────
 (async function boot() {
-  // Check if already logged in
-  var { data: { session } } = await supa.auth.getSession();
-  if (session && session.user) {
-    await _onLogin(session.user);
+  // Codice di accesso gia' salvato: si entra subito (anche offline: in quel
+  // caso si lavora in locale e il sync riprende quando il server risponde).
+  if (_getToken()) {
+    await _onLogin(HOME_USER);
   } else {
     // Show auth overlay — app stays hidden until login
     document.getElementById('auth-overlay').style.display = 'flex';
