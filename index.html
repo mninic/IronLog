@@ -382,6 +382,15 @@ select.input{appearance:none}
     <button class="btn btn-primary btn-full" onclick="saveProfile()">Salva</button>
   </div>
   <div class="card">
+    <div class="card-title">📈 Progressione</div>
+    <div style="font-size:13px;color:var(--text2);margin-bottom:10px">A fine allenamento la scheda si aggiorna da sola (progressioni, consolidamenti, rientro, ripristino dopo lo scarico) e vedi un riepilogo annullabile. Lo scarico resta sempre da confermare.</div>
+    <div class="chip-row" id="auto-advice-chips" style="margin-bottom:12px">
+      <div class="chip" data-val="auto" onclick="selectAutoAdvice(true)">Automatica</div>
+      <div class="chip" data-val="manual" onclick="selectAutoAdvice(false)">Manuale (consigli in Home)</div>
+    </div>
+    <button class="btn btn-ghost btn-full" onclick="runSchedaCheck(true)">🔎 Controlla schede</button>
+  </div>
+  <div class="card">
     <div class="card-title">☁️ Account & Sync</div>
     <div id="profilo-account-info" style="font-size:13px;color:var(--text2);margin-bottom:8px"></div>
     <div id="profilo-sync-version" style="font-size:12px;color:var(--text3);margin-bottom:14px"></div>
@@ -664,7 +673,8 @@ select.input{appearance:none}
       </div>
     </div>
     <div class="divider"></div>
-    <div class="font-bold text-sm mb-8" style="margin-bottom:8px">Progressione prossimo allenamento</div>
+    <div class="font-bold text-sm mb-8" style="margin-bottom:4px">Passo di incremento</div>
+    <div style="font-size:12px;color:var(--text3);margin-bottom:8px">Di quanto sale il carico quando l'app propone una progressione e a ogni tocco di "Modifica" in sessione. Lascia 0 per il passo predefinito dell'esercizio.</div>
     <div style="background:var(--bg3);border:1px solid var(--border);border-radius:var(--radius-sm);padding:12px 14px">
       <div class="increment-row" id="inc-weight-row">
         <div class="increment-label">Peso (kg)</div>
@@ -674,7 +684,7 @@ select.input{appearance:none}
           <button class="inc-btn" onclick="changeIncrement('weight',0.5)">+</button>
         </div>
       </div>
-      <div class="increment-row">
+      <div class="increment-row" style="display:none">
         <div class="increment-label">Serie</div>
         <div class="increment-btns">
           <button class="inc-btn" onclick="changeIncrement('sets',-1)">−</button>
@@ -808,6 +818,31 @@ select.input{appearance:none}
 </div>
 
 <!-- MODAL: Retroactive Session -->
+<div class="modal-overlay" id="modal-auto-summary">
+  <div class="modal">
+    <div class="modal-handle"></div>
+    <div class="modal-title">Prossimo allenamento</div>
+    <div style="font-size:13px;color:var(--text2);margin-bottom:8px">La scheda è stata aggiornata in base a quello che hai fatto oggi. Puoi annullare il singolo cambio.</div>
+    <div id="auto-summary-list"></div>
+    <div style="height:14px"></div>
+    <button class="btn btn-primary btn-full" onclick="closeModal('modal-auto-summary')">Ok</button>
+  </div>
+</div>
+
+<div class="modal-overlay" id="modal-scheda-check">
+  <div class="modal">
+    <div class="modal-handle"></div>
+    <div class="modal-title">Controllo schede</div>
+    <div style="font-size:13px;color:var(--text2);margin-bottom:8px">Ho trovato valori della scheda salvati con il calcolo delle versioni precedenti. Togli la spunta da quelli che vuoi lasciare come sono.</div>
+    <div id="scheda-check-list"></div>
+    <div style="height:14px"></div>
+    <div class="flex gap-8">
+      <button class="btn btn-secondary" style="flex:1" onclick="closeModal('modal-scheda-check')">Lascia così</button>
+      <button class="btn btn-primary" style="flex:2" onclick="applySchedaCheck()">Correggi selezionati</button>
+    </div>
+  </div>
+</div>
+
 <div class="modal-overlay" id="modal-retro">
   <div class="modal">
     <div class="modal-handle"></div>
@@ -823,6 +858,11 @@ select.input{appearance:none}
     <div class="input-group">
       <label class="input-label">Durata (minuti)</label>
       <input type="number" class="input" id="retro-duration" placeholder="es. 60" min="0">
+    </div>
+    <div class="input-group">
+      <label class="input-label">Scheda</label>
+      <select class="input" id="retro-template" onchange="retroTplTouched=true"></select>
+      <div style="font-size:11px;color:var(--text3);margin-top:4px">Collega la sessione a una scheda: conta per progressioni, consigli e rientro.</div>
     </div>
     <div class="divider"></div>
     <div class="flex justify-between items-center mb-12">
@@ -1088,6 +1128,19 @@ function snapWeight(v) {
   if (!isFinite(n) || n <= 0) return 0;
   return Math.round(n / WEIGHT_STEP) * WEIGHT_STEP;
 }
+// 4.13: i delta di peso possono essere negativi. snapWeight azzera i valori
+// <= 0, quindi il "meno" della progressione non poteva scendere sotto zero.
+function snapDelta(v) {
+  var n = parseFloat(v);
+  if (!isFinite(n)) return 0;
+  var r = Math.round(Math.abs(n) / WEIGHT_STEP) * WEIGHT_STEP;
+  return n < 0 ? -r : r;
+}
+// Delta di peso con segno: +2.5 / −2.5
+function fmtDelta(v) {
+  var d = snapDelta(v);
+  return (d>0?'+':d<0?'−':'')+fmtWeight(Math.abs(d));
+}
 // Formato senza zeri inutili: 50 e non 50.0
 function fmtWeight(v) {
   return String(Math.round(snapWeight(v) * 100) / 100);
@@ -1157,6 +1210,13 @@ function rpeToRir(v) {
   return Math.round(Math.max(0, 10 - rpe) * 10) / 10;
 }
 
+// 4.13: 1RM stimato (Epley) contando anche le ripetizioni in riserva:
+// 8 rip a RPE 8 valgono come 10 rip a cedimento.
+function est1RM(w, reps, rpe) {
+  var rir = rpeToRir(rpe);
+  return (w||0) * (1 + ((reps||0) + (rir||0)) / 30);
+}
+
 function rirText(v) {
   var rir = rpeToRir(v);
   return rir == null ? 'RIR —' : 'RIR ' + rir;
@@ -1166,7 +1226,7 @@ function rirText(v) {
 // I dati vecchi non ce l'hanno: fallback a 0 ovunque.
 function normInc(inc) {
   inc = inc || {};
-  return {weight:snapWeight(inc.weight), sets:inc.sets||0, reps:inc.reps||0, distance:inc.distance||0};
+  return {weight:snapDelta(inc.weight), sets:inc.sets||0, reps:inc.reps||0, distance:inc.distance||0};
 }
 function hasInc(inc) {
   return !!(inc && (inc.weight || inc.sets || inc.reps || inc.distance));
@@ -1341,6 +1401,18 @@ function exerciseLog(exId, templateId) {
 function roundTo(v, step) { return Math.round(v/step)*step; }
 function round1(v) { return Math.round(v*10)/10; }
 
+// 4.13: ultimo giorno in cui l'esercizio è stato fatto, in qualunque scheda
+// o sessione libera. La pausa (rientro) si misura su questo.
+function lastTrainedAnyDate(exId) {
+  var best = '';
+  (state.sessions||[]).forEach(function(s){
+    (s.exercises||[]).forEach(function(e){
+      if (e && e.exerciseId===exId && (e.sets||[]).length && (s.date||'') > best) best = s.date;
+    });
+  });
+  return best;
+}
+
 // Analizza un esercizio: tetto raggiunto? carico salito? tecnica pulita?
 function analyzeExerciseProgress(exId, templateId) {
   var ex = findExercise(exId);
@@ -1401,9 +1473,16 @@ function analyzeExerciseProgress(exId, templateId) {
   var canLoad = cfgAllowsWeight((te && te.cfg) || {exerciseId:exId});
   var loaded = canLoad && log.some(function(r){ return r.weight>0; });
 
+  var anyDate = lastTrainedAnyDate(exId);
+  var pauseDays = anyDate ? Math.round((Date.now()-new Date(anyDate).getTime())/86400000) : daysSince;
+  var tgtRpe = te && te.cfg ? parseFloat(te.cfg.rpe) : NaN;
+  if (!isFinite(tgtRpe) || tgtRpe < 6 || tgtRpe > 10) tgtRpe = 8;
+
   var r = {
     exerciseId: exId,
     templateId: templateId || null,
+    pauseDays: Math.min(pauseDays, daysSince),
+    targetRpe: tgtRpe,
     name: ex.name,
     icon: ex.icon,
     category: ex.category,
@@ -1440,22 +1519,36 @@ function analyzeExerciseProgress(exId, templateId) {
 // pausa (rientro) dallo stallo vero (prestazione ferma).
 function decideProgressionAction(r) {
   if (r.daysSince >= DELOAD_ABANDON_DAYS) return null; // scheda abbandonata: niente rumore
-  if (r.daysSince >= PROG_STALL_DAYS) return 'reentry'; // dopo una pausa non si "aumenta"
-  // 7.7: calo di prestazione a pari carico per due sessioni = fatica, a
-  // prescindere dal tetto.
-  if (r.dropCount>=2) return 'deload';
+  // 4.13: la pausa si misura su qualunque scheda (vedi lastTrainedAnyDate).
+  var pause = (r.pauseDays != null) ? r.pauseDays : r.daysSince;
+  if (pause >= PROG_STALL_DAYS) return 'reentry'; // dopo una pausa non si "aumenta"
+  var tgt = r.targetRpe || 8;
+  var hard = Math.max(DELOAD_RPE_HARD, tgt + 1.5);
+  var cons = Math.min(9, tgt + 0.5);
+  var lastRpe = r.last ? r.last.avgRpe : null;
+  // 4.13: calo di prestazione a pari carico. Con 3 cali, o 2 cali con RPE
+  // all'obiettivo o sopra, si scarica; con 2 cali e RPE basso (o assente) si
+  // consolida: può essere stata una giornata storta.
+  if (r.dropCount>=3) return 'deload';
+  if (r.dropCount>=2) return (lastRpe!=null && lastRpe>=tgt) ? 'deload' : 'consolidate';
   if (r.fixed) {
     // Progressione fissa (es. Broad jump 3x3): solo il carico ha senso.
     return (r.loaded && r.atCeiling) ? 'progress' : null;
   }
   if (r.atCeiling) {
     // Fatica solo con RPE davvero alto o prestazione in calo.
-    if (r.avgRpeCycle!=null && r.avgRpeCycle>=DELOAD_RPE_HARD) return 'deload';
-    // RPE 8,5-9: il programma prevede RIR 1-3, quindi si consolida.
-    if (r.avgRpeCycle!=null && r.avgRpeCycle>=DELOAD_RPE_CONSOLIDATE) return 'consolidate';
+    if (r.avgRpeCycle!=null && r.avgRpeCycle>=hard) return 'deload';
+    // RPE sopra l'obiettivo: si consolida. 4.13: dopo 3 sessioni a tetto
+    // allo stesso carico si sale comunque, con mezzo passo.
+    if (r.avgRpeCycle!=null && r.avgRpeCycle>=cons) {
+      if (r.streak>=3 && r.canLoad) { r.stepFactor = 0.5; return 'progress'; }
+      return 'consolidate';
+    }
     // Corpo libero senza carico: non si può "aggiungere ripetizioni" per
     // sempre, serve zavorra o una variante (7.9).
     if (!r.canLoad) return 'variant';
+    // 4.13: RPE molto sotto l'obiettivo (es. 7 con obiettivo 8): passo doppio.
+    if (lastRpe!=null && lastRpe <= tgt-1) r.stepFactor = 2;
     return 'progress';
   }
   // Non a tetto: stallo solo se la prestazione è ferma da 3+ sessioni.
@@ -1540,18 +1633,40 @@ function currentPrescription(exId, templateId) {
   return {found:null, cfg:null, weight:last?snapWeight(last.weight):0, sets:last?last.sets:0, reps:last?last.val:0, rest:0};
 }
 
+// 4.13: passo di carico predefinito per tipo di esercizio. Prima era +1 kg
+// sotto i 100 kg e +2,5 kg sopra per tutti.
+function defaultWeightStep(exId, weight) {
+  var ex = findExercise(exId) || {};
+  var type = getExerciseType(exId);
+  var name = String(ex.name||'').toLowerCase();
+  if (type === 'power') return 1;
+  if (type === 'carry' || type === 'bodyweight') return 2.5;
+  if (ex.category === 'Isolamento' || ex.category === 'Core') return 1;
+  if (/manubri/.test(name)) return 2;
+  if (ex.muscle === 'Gambe' && ex.category === 'Multiarticolare' && (weight||0) >= 100) return 5;
+  return 2.5;
+}
+// Passo effettivo: quello impostato nella scheda, altrimenti il predefinito.
+function weightStepFor(exId, cfg, weight) {
+  var manual = 0;
+  if (cfg && cfg.increments && cfg.increments.weight > 0) manual = cfg.increments.weight;
+  if (!manual && cfg && cfg.fixedIncrements && cfg.fixedIncrements.weight > 0) manual = cfg.fixedIncrements.weight;
+  return snapWeight(manual) || defaultWeightStep(exId, weight);
+}
+
 // Passo di progressione: +carico, si riparte dal minimo della progressione.
 // Il salto resta sempre multiplo di 0,5 kg (vedi WEIGHT_STEP).
 // I carry aggiungono anche il passo in metri; a tetto ripartono dal minimo
 // della scala, altrimenti il peso sale e la distanza resta al massimo (7.9).
-function progressionPrescription(exId, templateId) {
+// stepFactor (4.13): 0,5 = mezzo passo dopo un consolidamento lungo,
+// 2 = passo doppio con RPE molto sotto l'obiettivo.
+function progressionPrescription(exId, templateId, stepFactor) {
   var p = currentPrescription(exId, templateId);
   var ladder = getRepProgression(exId);
   var isCarry = getExerciseType(exId)==='carry';
   var loaded = cfgAllowsWeight(p.cfg||{exerciseId:exId});
-  var manualInc = p.cfg && p.cfg.increments && p.cfg.increments.weight ? snapWeight(p.cfg.increments.weight) : 0;
-  var autoInc = snapWeight(p.weight>=100 ? 2.5 : 1);
-  var step = manualInc>0 ? manualInc : autoInc;
+  var step = weightStepFor(exId, p.cfg, p.weight);
+  if (stepFactor && stepFactor !== 1) step = Math.max(WEIGHT_STEP, snapWeight(step*stepFactor));
   var distStep = (p.cfg && p.cfg.increments && p.cfg.increments.distance) || CARRY_DEFAULT_DIST_STEP;
   var atCeiling = p.reps >= ladder[ladder.length-1];
   var targetDist = atCeiling ? ladder[0] : snapToProgression(p.reps + distStep, ladder);
@@ -1701,7 +1816,7 @@ function applyTemplateReentry(templateId) {
     if (r.templateId !== templateId || r.action !== 'reentry') return;
     var te = findTemplateExercise(r.exerciseId, templateId);
     if (!te) return;
-    applyReentryToCfg(te.cfg, r.exerciseId, templateId, r.daysSince);
+    applyReentryToCfg(te.cfg, r.exerciseId, templateId, r.pauseDays);
     n++;
   });
   if (!n) { showToast('Nessun esercizio da far rientrare'); return; }
@@ -1802,113 +1917,123 @@ function restorePreDeload(cfg) {
   return true;
 }
 
-// Applica il consiglio al template che contiene l'esercizio.
-// Salva anche un marcatore (7.2): data del consiglio e ultima sessione vista.
-// Finché non arriva una nuova sessione dello stesso esercizio nella stessa
-// scheda, il consiglio resta nascosto e non si può applicare due volte.
-function applyProgressionAdvice(exId, action, templateId) {
-  var r = analyzeExerciseProgress(exId, templateId);
-  if (!r) return;
-  var p = currentPrescription(exId, templateId);
-  // il consiglio viene generato solo dagli esercizi presenti in un template,
-  // ma il template puo' essere stato cancellato nel frattempo
-  if (!p.found) { showToast('Esercizio non presente nel template'); return; }
+// 4.13: istantanea dei valori di una voce di scheda, per annullare un cambio
+// (riepilogo automatico a fine allenamento, eliminazione di una sessione).
+function cfgSnap(cfg) {
+  var clone = function(o){ return o ? JSON.parse(JSON.stringify(o)) : null; };
+  return {
+    weight: cfg.weight||0, reps: cfg.reps||0, sets: cfg.sets||0,
+    distance: cfg.distance||0, duration: cfg.duration||0, rest: cfg.rest||0,
+    reentry: clone(cfg.reentry), preDeload: clone(cfg.preDeload),
+    advice: clone(cfg.advice), adviceNote: cfg.adviceNote || ''
+  };
+}
+function cfgSnapRestore(cfg, snap) {
+  ['weight','reps','sets','distance','duration','rest'].forEach(function(k){ cfg[k] = snap[k]; });
+  ['reentry','preDeload','advice'].forEach(function(k){
+    if (snap[k]) cfg[k] = JSON.parse(JSON.stringify(snap[k])); else delete cfg[k];
+  });
+  if (snap.adviceNote) cfg.adviceNote = snap.adviceNote; else delete cfg.adviceNote;
+}
+function cfgSnapSameValues(a, b) {
+  return ['weight','reps','sets','distance','duration'].every(function(k){ return (a[k]||0) === (b[k]||0); });
+}
+// Voce di scheda per id stabile (o per esercizio, come ripiego).
+function findCfgInTemplate(templateId, cfgId, exId) {
+  var t = findTemplateById(templateId); if (!t) return null;
+  var list = t.exercises || [], i;
+  if (cfgId) for (i=0;i<list.length;i++) if (list[i] && list[i].id === cfgId) return list[i];
+  for (i=0;i<list.length;i++) if (list[i] && list[i].exerciseId === exId) return list[i];
+  return null;
+}
+function fmtCfgShort(cfg) {
+  var exId = cfg.exerciseId, type = getExerciseType(exId);
+  var parts = [];
+  if (cfgAllowsWeight(cfg) && cfg.weight) parts.push(fmtWeight(cfg.weight)+' kg');
+  if (type==='carry') parts.push((cfg.distance||0)+' m');
+  else if (type==='cardio') parts.push((cfg.duration||0)+' min');
+  else if (type!=='timed') parts.push((cfg.reps||0)+' rip');
+  return parts.join(' × ')+' × '+(cfg.sets||0);
+}
 
-  var cfg = p.found.cfg;
-  // Doppio tocco o consiglio già applicato: non sommare un altro passo (7.2).
-  if (action!=='restore' && adviceBlocked(cfg, exId, templateId)) {
-    showToast('Consiglio già applicato: registra una nuova sessione');
-    return;
-  }
+// Nucleo: applica un'azione a una voce di scheda. Nessun salvataggio, nessun
+// render: lo usano sia il tocco in Home sia l'applicazione automatica.
+// Ritorna una breve descrizione oppure null se non c'era niente da fare.
+function applyAdviceCore(cfg, exId, action, templateId, r) {
   var isCarry = getExerciseType(exId)==='carry';
   var unit = isCarry ? 'm' : ' rip';
-  var tplName = p.found.template ? p.found.template.name : '';
-
   if (action==='restore') {
-    if (!restorePreDeload(cfg)) { showToast('Nessuno scarico da annullare'); return; }
+    if (!restorePreDeload(cfg)) return null;
     markAdvice(cfg, exId, templateId);
-    saveState();
-    renderTemplates(); renderHome(); renderProgressionAdvisor();
-    showToast('Carico pieno ripristinato: '+r.name);
-    return;
+    return 'scarico finito, carico pieno: '+fmtCfgShort(cfg);
   }
-
   if (action==='variant') {
-    // 7.9: corpo libero a tetto. Non si aggiungono ripetizioni all'infinito:
-    // si indica zavorra, variante più difficile o tetto esteso.
     stripAutoNote(cfg);
     cfg.adviceNote = 'A tetto a corpo libero — aggiungi zavorra, passa a una variante più difficile o estendi il tetto ('+r.ladder.join('–')+'+).';
     markAdvice(cfg, exId, templateId);
-    saveState();
-    renderTemplates(); renderHome(); renderProgressionAdvisor();
-    showToast('Difficoltà: '+r.name);
-    return;
+    return 'a tetto: aggiungi zavorra o una variante';
   }
-
   if (action==='sync') {
     var sp = currentPrescription(exId, templateId);
-    if (!sp.deviation) { showToast('Scheda già allineata'); return; }
+    if (!sp.deviation) return null;
     if (isCarry && cfg.distance !== undefined) cfg.distance = sp.reps;
     else if (!isCarry && cfg.reps !== undefined) cfg.reps = sp.reps;
     if (cfgAllowsWeight(cfg) && cfg.weight !== undefined) cfg.weight = sp.weight;
     markAdvice(cfg, exId, templateId);
-    saveState();
-    renderTemplates(); renderHome(); renderProgressionAdvisor();
-    showToast('Scheda aggiornata: '+r.name);
-    return;
+    return 'scheda allineata a quanto fatto: '+fmtCfgShort(cfg);
   }
-
   if (action==='reentry') {
-    applyReentryToCfg(cfg, exId, templateId, r.daysSince);
-    saveState();
-    renderTemplates(); renderHome(); renderProgressionAdvisor();
-    showToast('Rientro "'+tplName+'": '+r.name);
-    return;
+    applyReentryToCfg(cfg, exId, templateId, r.pauseDays);
+    return 'rientro avviato: '+fmtCfgShort(cfg);
   }
-
   if (action==='deload') {
     applyDeloadToCfg(cfg, exId, templateId);
-    saveState();
-    renderTemplates(); renderHome(); renderProgressionAdvisor();
-    showToast('Deload su "'+tplName+'": '+r.name);
-    return;
+    return 'scarico: '+fmtCfgShort(cfg);
   }
-
-  var presc;
-  if (action==='consolidate') presc = consolidatePrescription(exId, templateId);
-  else if (action==='reentry') presc = reentryPrescription(exId, templateId, r.daysSince);
-  else presc = progressionPrescription(exId, templateId);
-
+  var presc = (action==='consolidate') ? consolidatePrescription(exId, templateId)
+            : progressionPrescription(exId, templateId, r && r.stepFactor);
   cfg.sets = presc.sets;
   // sui carry la progressione e' in METRI: si aggiorna la distanza, non le reps
   if (isCarry && cfg.distance !== undefined) cfg.distance = presc.distance;
   else if (!isCarry && cfg.reps !== undefined) cfg.reps = presc.reps;
   if (cfgAllowsWeight(cfg) && cfg.weight !== undefined) cfg.weight = presc.weight;
   if (presc.rest && cfg.rest !== undefined) cfg.rest = presc.rest;
-
   stripAutoNote(cfg);
+  var desc;
   if (action==='consolidate') {
     cfg.adviceNote = 'CONSOLIDA — stesso carico, '+presc.sets+'×'+presc.reps+unit+'. Chiudi tutte le serie pulite prima di salire.';
-    showToast('Consolida "'+tplName+'": '+r.name);
-  } else if (action==='reentry') {
-    cfg.adviceNote = 'RIENTRO — '+presc.loadLabel+'.';
-    showToast('Rientro "'+tplName+'": '+r.name);
-  } else if (r.fixed) {
-    // 7.9: progressione fissa, conta solo il carico.
+    desc = 'consolida: '+fmtCfgShort(cfg);
+  } else if (r && r.fixed) {
     cfg.adviceNote = 'Progressione — '+presc.loadLabel+'. Ripetizioni invariate ('+r.maxReps+'), cura la qualità.';
-    showToast('Progressione su "'+tplName+'": '+r.name+' '+presc.loadLabel);
+    desc = 'progressione '+presc.loadLabel+': '+fmtCfgShort(cfg);
   } else {
-    // per i carry a tetto si riparte dal minimo della scala
     var nextVal = isCarry ? presc.distance : presc.reps;
-    cfg.adviceNote = 'Progressione — '+presc.loadLabel+', riparte da '+nextVal+unit+'. Tieni RPE 8 e fermati se la tecnica peggiora.';
-    showToast('Progressione su "'+tplName+'": '+r.name+' '+presc.loadLabel);
+    var factorTxt = (r && r.stepFactor===0.5) ? ' (mezzo passo dopo 3 sessioni a tetto)' : (r && r.stepFactor===2) ? ' (passo doppio: RPE basso)' : '';
+    cfg.adviceNote = 'Progressione — '+presc.loadLabel+factorTxt+', riparte da '+nextVal+unit+'. Tieni RPE '+((r && r.targetRpe)||8)+' e fermati se la tecnica peggiora.';
+    desc = 'progressione '+presc.loadLabel+factorTxt+': '+fmtCfgShort(cfg);
   }
-
   markAdvice(cfg, exId, templateId);
+  return desc;
+}
+
+// Applica il consiglio al template che contiene l'esercizio (tocco in Home).
+// Finché non arriva una nuova sessione dello stesso esercizio nella stessa
+// scheda, il consiglio resta nascosto e non si può applicare due volte (7.2).
+function applyProgressionAdvice(exId, action, templateId) {
+  var r = analyzeExerciseProgress(exId, templateId);
+  if (!r) return;
+  var p = currentPrescription(exId, templateId);
+  if (!p.found) { showToast('Esercizio non presente nel template'); return; }
+  var cfg = p.found.cfg;
+  if (action!=='restore' && adviceBlocked(cfg, exId, templateId)) {
+    showToast('Consiglio già applicato: registra una nuova sessione');
+    return;
+  }
+  var desc = applyAdviceCore(cfg, exId, action, templateId, r);
+  if (!desc) { showToast(action==='restore' ? 'Nessuno scarico da annullare' : 'Niente da applicare'); return; }
   saveState();
-  renderTemplates();
-  renderHome();
-  renderProgressionAdvisor();
+  renderTemplates(); renderHome(); renderProgressionAdvisor();
+  showToast(r.name+': '+desc);
 }
 
 // Un consiglio già applicato resta nascosto finché non viene registrata una
@@ -2096,8 +2221,8 @@ function renderProgressionAdvisor() {
     if (g.action === 'reentry') {
       var maxDays = 0, stagesTxt = '';
       g.items.forEach(function(r){
-        var rp = reentryPrescription(r.exerciseId, r.templateId, r.daysSince);
-        if (r.daysSince > maxDays) { maxDays = r.daysSince; }
+        var rp = reentryPrescription(r.exerciseId, r.templateId, r.pauseDays);
+        if (r.pauseDays > maxDays) { maxDays = r.pauseDays; }
         if (rp.stages.length > (stagesTxt.split('→').length) || !stagesTxt) stagesTxt = fmtStages(rp.stages);
         rows += '<div style="display:flex;justify-content:space-between;gap:8px"><span>'+escapeHtml(r.name)+'</span><b>'+
           (rp.loaded ? fmtWeight(rp.weight)+' kg <span style="color:var(--text3);font-weight:600">→ '+fmtWeight(rp.targetWeight)+' kg</span>' : 'stessi valori')+'</b></div>';
@@ -2166,7 +2291,7 @@ function renderProgressionAdvisor() {
         body = 'Stesso carico e stesse ripetizioni da <b>'+r.stallCount+' sessioni</b>. Ripeti '+(cpresc.loaded?'<b>'+cpresc.weight+'kg</b>':'lo stesso lavoro')+' e prova a chiudere una rip in più.';
       }
     } else if (r.action==='reentry') {
-      var rpresc = reentryPrescription(r.exerciseId, r.templateId, r.daysSince);
+      var rpresc = reentryPrescription(r.exerciseId, r.templateId, r.pauseDays);
       body = 'Ultima sessione <b>'+r.daysSince+' giorni fa</b>. Riparti da <b>'+(rpresc.loaded?rpresc.weight+'kg':'corpo libero')+'</b> ('+rpresc.loadLabel+') per 1-2 sessioni, poi riprendi la progressione.';
     } else if (r.action==='sync') {
       var dv = r.deviation;
@@ -2176,14 +2301,15 @@ function renderProgressionAdvisor() {
     } else if (r.action==='variant') {
       body = 'A tetto a corpo libero (<b>'+curVal+unit+'</b>). Aggiungi zavorra, passa a una variante più difficile o estendi il tetto (<b>'+r.ladder.join('–')+'+</b>).';
     } else {
-      var ppresc = progressionPrescription(r.exerciseId, r.templateId);
+      var ppresc = progressionPrescription(r.exerciseId, r.templateId, r.stepFactor);
       var pnext = (r.type==='carry') ? ppresc.distance : ppresc.reps;
       if (r.fixed) {
         body = 'Prossimo passo: <b>'+ppresc.loadLabel+'</b>. Ripetizioni invariate ('+r.maxReps+'), cura la qualità.';
       } else if (r.type==='carry') {
         body = 'Ultima: <b>'+curVal+'m'+(lastW?' @ '+lastW:'')+'</b>. Prossimo passo: <b>'+ppresc.loadLabel+'</b>.';
       } else {
-        body = 'Ultima serie <b>'+curVal+unit+(r.loaded?' @ '+lastW:'')+'</b>. Prossimo passo: <b>'+ppresc.loadLabel+(ppresc.loaded?' → '+fmtWeight(ppresc.weight)+'kg':'')+'</b>, riparte da '+pnext+unit+'.';
+        body = 'Ultima serie <b>'+curVal+unit+(r.loaded?' @ '+lastW:'')+'</b>. Prossimo passo: <b>'+ppresc.loadLabel+(ppresc.loaded?' → '+fmtWeight(ppresc.weight)+'kg':'')+'</b>'+(r.stepFactor===0.5?' (mezzo passo: 3 sessioni a tetto)':r.stepFactor===2?' (passo doppio: RPE basso)':'')+', riparte da '+pnext+unit+'.';
+        if (r.last && r.last.avgRpe==null) body += ' <span style="color:var(--text3)">RPE non registrato: valutato solo sulle ripetizioni.</span>';
       }
     }
 
@@ -3001,7 +3127,7 @@ function _applyState(p) {
   function fixGrid(templates) {
     (templates || []).forEach(function(t){
       (t.exercises || []).forEach(function(e){
-        if (e && e.increments) e.increments.weight = snapWeight(e.increments.weight);
+        if (e && e.increments) e.increments.weight = snapDelta(e.increments.weight);
         if (e && e.weight !== undefined) e.weight = snapWeight(e.weight);
       });
     });
@@ -3009,7 +3135,7 @@ function _applyState(p) {
   fixGrid(state.templates);
   (state.sessions || []).forEach(function(sn){
     (sn.exercises || []).forEach(function(e){
-      if (e && e.config && e.config.increments) e.config.increments.weight = snapWeight(e.config.increments.weight);
+      if (e && e.config && e.config.increments) e.config.increments.weight = snapDelta(e.config.increments.weight);
     });
   });
   // Blocco C: completa gli id mancanti e collega le sessioni vecchie al
@@ -3681,7 +3807,7 @@ function renderTplExerciseList() {
     var incFlag = hasInc(e.increments);
     return '<div class="flex items-center gap-8" style="margin-bottom:10px">'+
       '<div style="flex:1"><div class="font-bold" style="font-size:14px">'+escapeHtml(ex.name)+'</div>'+
-      '<div style="font-size:12px;color:var(--text2)">'+(e.warmup||0)+' WU + '+cfgSummary(e)+(incFlag?' +prog':'')+'</div></div>'+
+      '<div style="font-size:12px;color:var(--text2)">'+(e.warmup||0)+' WU + '+cfgSummary(e)+(e.increments && e.increments.weight>0 ? ' · passo +'+fmtWeight(e.increments.weight)+'kg' : '')+'</div></div>'+
       '<button class="btn btn-xs btn-secondary" onclick="configureTemplateExercise('+i+')">Config</button>'+
       '<button class="btn btn-xs btn-danger" onclick="removeTemplateExercise('+i+')">X</button></div>';
   }).join('') || '<div style="color:var(--text3);font-size:13px;margin-bottom:12px">Nessun esercizio aggiunto</div>';
@@ -3952,7 +4078,8 @@ function updateCfgModalForType(exType, existing) {
   }
   // Progression panel: hide the increment rows that don't apply
   var incRepsRow = document.getElementById('inc-reps-row');
-  if (incRepsRow) incRepsRow.parentElement.style.display = showReps ? '' : 'none';
+  // 4.13: il passo riguarda solo carico (e metri sui carry).
+  if (incRepsRow) incRepsRow.parentElement.style.display = 'none';
   var incWeightRow = document.getElementById('inc-weight-row');
   if (incWeightRow) incWeightRow.style.display = showWeight ? '' : 'none';
   // i carry hanno la progressione in metri, non in ripetizioni
@@ -4323,6 +4450,16 @@ function buildSessionExercise(cfg) {
 
 function startSessionFromTemplate(idx) {
   var t = state.templates[idx];
+  // 4.13: dopo una pausa il rientro si propone qui, senza passare dalla Home.
+  if (t && t.id) {
+    var pend = getProgressionAdvice().filter(function(r){ return r.templateId === t.id && r.action === 'reentry'; });
+    if (pend.length) {
+      var days = Math.max.apply(null, pend.map(function(r){ return r.pauseDays||0; }));
+      if (confirm('Sei fermo da '+days+' giorni con questi esercizi.\nAvvio il rientro a tappe ('+fmtStages(reentryStages(days))+') su '+pend.length+' esercizi?\n\nI pesi di oggi saranno ridotti e risaliranno da soli a ogni allenamento.')) {
+        applyTemplateReentry(t.id);
+      }
+    }
+  }
   state.activeSession = {name:t.name, templateIdx:idx, templateId:t.id||null, startTime:Date.now(), exercises:t.exercises.map(buildSessionExercise)};
   startSessionTimer();
   requestWakeLock();
@@ -4512,7 +4649,7 @@ function renderSessionExercises() {
       '<div class="sets-actions">'+
       '<button class="btn btn-secondary" onclick="addSet('+exIdx+')">+ Serie</button>'+
       '<button class="btn btn-danger" onclick="removeLastSet('+exIdx+')">- Serie</button></div>'+
-      '<div class="next-badge"><span class="nd-0">Prox:</span>'+(nextParts.length?nextParts.join(' '):'<span class="nd-0">scheda invariata</span>')+
+      '<div class="next-badge"><span class="nd-0">Prox:</span>'+(nextParts.length?nextParts.join(' '):'<span class="nd-0">'+(autoAdviceOn()&&sessionTplId?'calcolata a fine allenamento':'scheda invariata')+'</span>')+
       '<button class="btn btn-xs btn-ghost" style="margin-left:auto" onclick="substituteSessionExercise('+exIdx+')" title="Sostituisci esercizio mantenendo la prescrizione">⇄ Sostituisci</button>'+
       '<button class="btn btn-xs btn-ghost" onclick="openSessionIncrement('+exIdx+')">Modifica</button></div>'+
       (function(){
@@ -4529,6 +4666,13 @@ function renderSessionExercises() {
         if (advNote) advTxt += '<div style="margin-bottom:3px;color:var(--accent);font-size:11px;font-weight:600">💡 '+escapeHtml(advNote)+'</div>';
         var pend = pendingAdvice[ex.config.exerciseId];
         if (pend) advTxt += '<div style="margin-bottom:3px;color:#ff9f43;font-size:11px;font-weight:600">🔔 Consiglio non ancora applicato: '+escapeHtml(adviceShort(pend))+' (in Home)</div>';
+        var loadHint = inSessionLoadHint(ex);
+        if (loadHint) advTxt += '<div style="margin-bottom:3px;color:#2ed1c4;font-size:11px;font-weight:600">🎯 '+escapeHtml(loadHint)+'</div>';
+        var rpeTypes = {strength:1, bodyweight:1, power:1, carry:1};
+        var doneW = (ex.sets||[]).filter(function(st){ return st.type==='work' && st.done; });
+        if (rpeTypes[exType] && doneW.length && !doneW.some(function(st){ return st.rpe!=='' && st.rpe!=null; })) {
+          advTxt += '<div style="margin-bottom:3px;color:var(--text3);font-size:11px">📝 Segna l\'RPE delle serie: rende più precisi i consigli automatici.</div>';
+        }
         noteTxt = advTxt + noteTxt;
         // "Ultima volta" è solo informativo: la prescrizione viene dalla scheda (7.1).
         var lastTxt = '';
@@ -4796,7 +4940,7 @@ function bestPerformanceBefore(exId, exIdx, setIdx) {
     // deve far sembrare "PR di ripetizioni" un 80×2 della settimana dopo.
     if (w > best.weight + 1e-9) { best.weight = w; best.reps = reps; }
     else if (Math.abs(w - best.weight) < 1e-9 && reps > best.reps) best.reps = reps;
-    var est = w * (1 + reps/30);
+    var est = est1RM(w, reps, set.rpe);
     if (est > best.est1rm) best.est1rm = est;
   }
   state.sessions.forEach(function(s){
@@ -4837,7 +4981,7 @@ function detectPR(exId, exIdx, setIdx) {
   if (Math.abs(w - best.weight) < WEIGHT_STEP/2 && reps > best.reps) {
     return {kind:'reps', icon:'🏆', msg:'PR ripetizioni: '+reps+' a '+fmtWeight(w)+' kg'+(bodyweightLoad?' di carico':'')+' (era '+best.reps+')'};
   }
-  var est = w * (1 + reps/30);
+  var est = est1RM(w, reps, set.rpe);
   if (est > best.est1rm + 0.01) {
     return {kind:'1rm', icon:'💪', msg:'1RM stimato: '+est.toFixed(1)+' kg (era '+best.est1rm.toFixed(1)+' kg)'};
   }
@@ -4869,10 +5013,13 @@ function changeSI(field,delta) {
     if (field === 'distance') siIncrements.distance = newTarget - current;
     else siIncrements.reps = newTarget - current;
   } else if (field === 'weight') {
-    // Il passo è l'incremento fisso della scheda (7.3), altrimenti 0,5 kg.
-    // Il delta resta sempre sulla griglia da 0,5 così torna a 0 esatto.
-    var fixedW = (ex && ex.config && ex.config.fixedIncrements && ex.config.fixedIncrements.weight) || WEIGHT_STEP;
-    siIncrements.weight = snapWeight(siIncrements.weight + delta*fixedW);
+    // 4.13: un tocco = un passo intero (passo della scheda o predefinito
+    // dell'esercizio), in entrambe le direzioni. Il peso finale non va sotto 0.
+    var stepW = weightStepFor(exId, ex ? ex.config : null, ex ? sessionExerciseBase(ex).weight : 0);
+    var nextInc = snapDelta(siIncrements.weight + (delta > 0 ? stepW : -stepW));
+    var baseW = ex ? sessionExerciseBase(ex).weight : 0;
+    if (baseW + nextInc < 0) nextInc = snapDelta(-baseW);
+    siIncrements.weight = nextInc;
   } else {
     siIncrements[field] = Math.round((siIncrements[field]+delta)*10)/10;
   }
@@ -4890,13 +5037,152 @@ function findTemplateExerciseCfg(templateId, sCfg) {
   return null;
 }
 
+// 4.13: dopo una serie con RPE lontano dall'obiettivo della scheda si
+// suggerisce il carico per le serie seguenti, dal 1RM stimato con RIR.
+// Solo un suggerimento: non cambia niente da solo.
+function inSessionLoadHint(ex) {
+  var cfg = ex && ex.config; if (!cfg) return '';
+  var type = cfg.exerciseType || getExerciseType(cfg.exerciseId);
+  if (type !== 'strength') return '';
+  var target = parseFloat(cfg.rpe); if (!isFinite(target) || target < 6 || target > 10) target = 8;
+  var work = (ex.sets||[]).filter(function(st){ return st.type==='work'; });
+  if (!work.some(function(st){ return !st.done; })) return '';
+  var ref = null;
+  work.forEach(function(st){ if (st.done && st.rpe!=='' && st.rpe!=null && st.weight>0 && st.reps>0) ref = st; });
+  if (!ref) return '';
+  var rpe = parseFloat(ref.rpe);
+  if (Math.abs(rpe - target) < 1) return '';
+  var e1 = est1RM(ref.weight, ref.reps, rpe);
+  var w = e1 / (1 + (ref.reps + (10 - target)) / 30);
+  var step = weightStepFor(cfg.exerciseId, cfg, ref.weight);
+  w = Math.round(w / step) * step;
+  if (!(w > 0) || Math.abs(w - ref.weight) < WEIGHT_STEP/2) return '';
+  return 'RPE '+rpe+' a '+fmtWeight(ref.weight)+' kg: per RPE '+target+' prova '+fmtWeight(w)+' kg nelle prossime serie';
+}
+
+// 4.13: controllo delle schede rovinate dalle versioni precedenti:
+//  a) "Modifica" salvata sommando il delta alla scheda invece che a quanto
+//     fatto in sessione;
+//  b) vecchio "RIENTRO" senza piano a tappe, rimasto a carico ridotto.
+function lastSessionEntry(exId, templateId) {
+  for (var i = state.sessions.length - 1; i >= 0; i--) {
+    var s = state.sessions[i];
+    if (templateId && !sessionInTemplate(s, templateId)) continue;
+    var e = (s.exercises||[]).filter(function(x){ return x && x.exerciseId === exId && (x.sets||[]).length; })[0];
+    if (e) return {session: s, entry: e};
+  }
+  return null;
+}
+function findSchedaMismatches() {
+  var rows = [];
+  (state.templates||[]).forEach(function(t){
+    (t.exercises||[]).forEach(function(cfg){
+      if (!cfg || !cfg.exerciseId || cfg.reentry || cfg.preDeload) return;
+      var le = lastSessionEntry(cfg.exerciseId, t.id);
+      if (!le) return;
+      var ref = schedaReferenceAt(cfg);
+      if (ref && ref > le.session.date) return;  // scheda decisa dopo l'ultima sessione
+      var type = getExerciseType(cfg.exerciseId);
+      var name = exName(cfg.exerciseId);
+      var loaded = cfgAllowsWeight(cfg);
+      // a) vecchia "Modifica"
+      if (hasInc(le.entry.increments) && !le.entry.nextTarget) {
+        var fake = {config: Object.assign({}, cfg, {increments: le.entry.increments}), sets: le.entry.sets.map(function(st){ return Object.assign({type:'work', done:true}, st); })};
+        var tgt = sessionNextTarget(fake);
+        if (tgt) {
+          var curV = type==='carry' ? (cfg.distance||0) : (cfg.reps||0);
+          var tgtV = type==='carry' ? (tgt.distance||0) : (tgt.reps||0);
+          var wDiff = loaded && Math.abs((tgt.weight||0) - snapWeight(cfg.weight)) > WEIGHT_STEP/2;
+          if (type!=='cardio' && type!=='timed' && (wDiff || tgtV !== curV)) {
+            rows.push({templateId: t.id, cfgId: cfg.id||null, exerciseId: cfg.exerciseId, tplName: t.name||'',
+              name: name, from: fmtCfgShort(cfg), kind: 'modifica',
+              to: fmtCfgShort(Object.assign({}, cfg, {weight: loaded ? tgt.weight : cfg.weight, reps: type==='carry' ? cfg.reps : tgtV, distance: type==='carry' ? tgtV : cfg.distance})),
+              reason: '"Modifica" del '+new Date(le.session.date).toLocaleDateString('it-IT')+' salvata col calcolo vecchio',
+              apply: {weight: loaded ? tgt.weight : null, reps: type==='carry' ? null : tgtV, distance: type==='carry' ? tgtV : null}});
+            return;
+          }
+        }
+      }
+      // b) vecchio rientro senza piano
+      if (loaded && /^RIENTRO —/.test((cfg.adviceNote||'') + '|' + (cfg.notes||'')) ) {
+        var log = exerciseLog(cfg.exerciseId, t.id), pre = 0;
+        for (var i = log.length-1; i > 0; i--) {
+          if ((new Date(log[i].date) - new Date(log[i-1].date)) >= PROG_STALL_DAYS*86400000) { pre = log[i-1].topWeight; break; }
+        }
+        if (pre > snapWeight(cfg.weight) + WEIGHT_STEP/2) {
+          rows.push({templateId: t.id, cfgId: cfg.id||null, exerciseId: cfg.exerciseId, tplName: t.name||'',
+            name: name, from: fmtCfgShort(cfg), kind: 'rientro',
+            to: 'rientro a tappe fino a '+fmtWeight(pre)+' kg',
+            reason: 'rientro della versione precedente: non tornava al carico di prima della pausa',
+            apply: {reentryTarget: pre}});
+        }
+      }
+    });
+  });
+  return rows;
+}
+var schedaCheckRows = [];
+function runSchedaCheck(manual) {
+  schedaCheckRows = findSchedaMismatches();
+  if (!schedaCheckRows.length) { if (manual) showToast('Schede a posto: niente da correggere'); return false; }
+  document.getElementById('scheda-check-list').innerHTML = schedaCheckRows.map(function(r, i){
+    return '<label style="display:flex;gap:10px;align-items:flex-start;padding:8px 0;border-bottom:1px solid var(--border);font-size:13px;line-height:1.4">'+
+      '<input type="checkbox" id="scheda-check-'+i+'" checked style="margin-top:3px">'+
+      '<span><b>'+escapeHtml(r.name)+'</b> <span style="color:var(--text3)">· '+escapeHtml(r.tplName)+'</span><br>'+
+      escapeHtml(r.from)+' → <b style="color:var(--accent)">'+escapeHtml(r.to)+'</b><br>'+
+      '<span style="color:var(--text3);font-size:11px">'+escapeHtml(r.reason)+'</span></span></label>';
+  }).join('');
+  openModal('modal-scheda-check');
+  return true;
+}
+function applySchedaCheck() {
+  var n = 0;
+  schedaCheckRows.forEach(function(r, i){
+    var box = document.getElementById('scheda-check-'+i);
+    if (!box || !box.checked) return;
+    var cfg = findCfgInTemplate(r.templateId, r.cfgId, r.exerciseId);
+    if (!cfg) return;
+    var a = r.apply;
+    if (a.reentryTarget) {
+      var tw = a.reentryTarget, cur = snapWeight(cfg.weight);
+      stripAutoNote(cfg);
+      if (cur < reentryStageWeight(tw, 10)) {
+        cfg.reentry = {target:{weight:tw, sets:cfg.sets||3, reps:cfg.reps||0, distance:cfg.distance||0}, stages:[10,0], step:0, at:new Date().toISOString(), daysSince:PROG_STALL_DAYS};
+        cfg.weight = reentryStageWeight(tw, 10);
+        cfg.adviceNote = reentryNote(cfg);
+      } else {
+        cfg.weight = tw;
+        cfg.adviceNote = 'Rientro chiuso: carico pieno ripristinato.';
+      }
+    } else {
+      if (a.weight != null) cfg.weight = a.weight;
+      if (a.reps != null) cfg.reps = a.reps;
+      if (a.distance != null) cfg.distance = a.distance;
+    }
+    cfg.editedAt = new Date().toISOString();
+    n++;
+  });
+  closeModal('modal-scheda-check');
+  saveState();
+  renderTemplates(); renderHome(); renderProgressionAdvisor();
+  showToast(n ? 'Schede corrette: '+n+' esercizi' : 'Nessuna modifica');
+}
+function maybeRunSchedaCheckOnce() {
+  if (state.activeSession || !(state.sessions||[]).length) return;
+  if (!state.profile) state.profile = {name:'Atleta', unit:'kg'};
+  if (state.profile.schedaCheck413) return;
+  state.profile.schedaCheck413 = true;
+  saveState();
+  runSchedaCheck(false);
+}
+
 // Riassunto di una riga del consiglio, per la sessione.
 function adviceShort(r) {
   try {
-    if (r.action==='progress') { var pp = progressionPrescription(r.exerciseId, r.templateId); return 'PROGRESSI '+pp.loadLabel+(pp.loaded?' → '+fmtWeight(pp.weight)+' kg':''); }
+    if (r.action==='progress') { var pp = progressionPrescription(r.exerciseId, r.templateId, r.stepFactor); return 'PROGRESSI '+pp.loadLabel+(pp.loaded?' → '+fmtWeight(pp.weight)+' kg':''); }
     if (r.action==='consolidate') return 'CONSOLIDA, stesso carico';
     if (r.action==='deload') { var dp = deloadPrescription(r.exerciseId, r.templateId); return 'SCARICO '+dp.sets+'×'+dp.reps+(dp.loaded?' @ '+fmtWeight(dp.weight)+' kg':''); }
-    if (r.action==='reentry') { var rp = reentryPrescription(r.exerciseId, r.templateId, r.daysSince); return 'RIENTRO '+fmtStages(rp.stages)+(rp.loaded?' (obiettivo '+fmtWeight(rp.targetWeight)+' kg)':''); }
+    if (r.action==='reentry') { var rp = reentryPrescription(r.exerciseId, r.templateId, r.pauseDays); return 'RIENTRO '+fmtStages(rp.stages)+(rp.loaded?' (obiettivo '+fmtWeight(rp.targetWeight)+' kg)':''); }
     if (r.action==='sync') return 'AGGIORNA SCHEDA a '+(r.deviation.weight?fmtWeight(r.deviation.weight)+' kg × ':'')+r.deviation.reps;
     if (r.action==='variant') return 'AGGIUNGI DIFFICOLTÀ';
     if (r.action==='restore') return 'RIPRISTINA CARICO PIENO';
@@ -4996,7 +5282,7 @@ function updateSIDisplay() {
   var wEl=document.getElementById('si-weight-val');
   if (wEl){
     var wv=siIncrements.weight;
-    wEl.textContent=(wv>0?'+':'')+fmtWeight(wv)+(siBase ? ' → '+fmtWeight(Math.max(0, siBase.weight+wv))+'kg' : '');
+    wEl.textContent=fmtDelta(wv)+(siBase ? ' → '+fmtWeight(Math.max(0, siBase.weight+wv))+'kg' : '');
     wEl.className='inc-value '+(wv>0?'pos':wv<0?'neg':'zero');
   }
   var sumEl = document.getElementById('si-next-summary');
@@ -5314,6 +5600,49 @@ function finishSession() {
   openModal('modal-confirm-finish');
 }
 
+function autoAdviceOn() {
+  return !state.profile || state.profile.autoAdvice !== false;
+}
+function exName(exId) {
+  var ex = findExercise(exId);
+  return ex ? ex.name : exId;
+}
+
+// Riepilogo di fine allenamento: cosa cambia nella scheda, con "Annulla".
+var autoSummaryState = null;
+function showAutoSummary(sessionDate, rows) {
+  autoSummaryState = {date: sessionDate, rows: rows};
+  renderAutoSummary();
+  openModal('modal-auto-summary');
+}
+function renderAutoSummary() {
+  var el = document.getElementById('auto-summary-list');
+  if (!el || !autoSummaryState) return;
+  var sess = (state.sessions||[]).filter(function(s){ return s.date === autoSummaryState.date; })[0];
+  el.innerHTML = autoSummaryState.rows.map(function(row, i){
+    var ch = (sess && sess.schedaChanges && row.changeIdx != null) ? sess.schedaChanges[row.changeIdx] : null;
+    var undone = ch && ch.undone;
+    return '<div style="display:flex;gap:8px;align-items:center;padding:8px 0;border-bottom:1px solid var(--border)">'+
+      '<div style="flex:1;font-size:13px;line-height:1.4"><b>'+escapeHtml(row.name)+'</b><br><span style="color:'+(row.proposal?'#ff9f43':undone?'var(--text3)':'var(--text2)')+';'+(undone?'text-decoration:line-through':'')+'">'+escapeHtml(row.text)+'</span></div>'+
+      (ch && !undone ? '<button class="btn btn-xs btn-secondary" onclick="undoAutoChange('+i+')">Annulla</button>' : (undone ? '<span style="font-size:11px;color:var(--text3)">annullato</span>' : ''))+
+    '</div>';
+  }).join('');
+}
+function undoAutoChange(rowIdx) {
+  if (!autoSummaryState) return;
+  var row = autoSummaryState.rows[rowIdx];
+  var sess = (state.sessions||[]).filter(function(s){ return s.date === autoSummaryState.date; })[0];
+  if (!row || !sess || !sess.schedaChanges) return;
+  var ch = sess.schedaChanges[row.changeIdx];
+  if (!ch || ch.undone) return;
+  var cfg = findCfgInTemplate(ch.templateId, ch.cfgId, ch.exerciseId);
+  if (cfg) cfgSnapRestore(cfg, ch.before);
+  ch.undone = true;
+  saveState();
+  renderAutoSummary(); renderTemplates(); renderHome(); renderProgressionAdvisor();
+  showToast('Scheda ripristinata: '+row.name);
+}
+
 function confirmFinishSession() {
   closeModal('modal-confirm-finish');
   if (!state.activeSession) return;
@@ -5370,6 +5699,9 @@ function confirmFinishSession() {
   // 4.11: la stessa data marca la sessione e le scelte fatte nel pannello
   // "Progressione", così la scheda risulta già decisa per questa sessione.
   var sessionDate = new Date().toISOString();
+  // 4.13: cambi fatti alla scheda da questa sessione (annullabili) e righe del
+  // riepilogo di fine allenamento.
+  var schedaChanges = [], autoRows = [], handledCfg = {};
   var activeTpl = findTemplateById(state.activeSession.templateId) ||
     (state.activeSession.templateIdx !== null && state.activeSession.templateIdx !== undefined
       ? state.templates[state.activeSession.templateIdx] : null);
@@ -5385,12 +5717,23 @@ function confirmFinishSession() {
         cfg = (activeTpl.exercises || []).filter(function(c){ return c && c.exerciseId === sCfg.exerciseId; })[0] || null;
       }
       if (!cfg) return;
-      var didWork = (sexe.sets||[]).some(function(st){ return st.type==='work' && st.done; });
+      var doneWork = (sexe.sets||[]).filter(function(st){ return st.type==='work' && st.done; }).length;
+      var didWork = doneWork > 0;
+      // 4.13: la tappa del rientro conta solo con almeno metà serie completate.
+      var reentryDone = doneWork >= Math.ceil((cfg.sets||1)/2);
+      var snapBefore = cfgSnap(cfg);
       var target = sCfg.nextTarget;
       if (!target) {
         // Nessuna decisione esplicita: la scheda resta com'è, salvo il
         // rientro a tappe, che avanza da solo dopo un allenamento completato.
-        if (cfg.reentry && didWork) { advanceReentry(cfg); cfg.syncedAt = sessionDate; }
+        if (cfg.reentry && reentryDone) {
+          advanceReentry(cfg); cfg.syncedAt = sessionDate;
+          handledCfg[cfg.id||cfg.exerciseId] = true;
+          schedaChanges.push({templateId: activeTpl.id, cfgId: cfg.id||null, exerciseId: cfg.exerciseId, kind:'rientro', before: snapBefore, after: cfgSnap(cfg)});
+          autoRows.push({name: exName(cfg.exerciseId), text: cfg.reentry ? 'rientro tappa '+(cfg.reentry.step+1)+'/'+cfg.reentry.stages.length+': '+fmtCfgShort(cfg) : 'rientro completato: '+fmtCfgShort(cfg), changeIdx: schedaChanges.length-1});
+        } else if (cfg.reentry) {
+          handledCfg[cfg.id||cfg.exerciseId] = true;   // rientro in corso, tappa non completata
+        }
         // Il messaggio di fine rientro serve una volta sola.
         else if (didWork && /^Rientro (completato|chiuso)/.test(cfg.adviceNote||'')) delete cfg.adviceNote;
         return;
@@ -5406,13 +5749,57 @@ function confirmFinishSession() {
       if (cfg.reentry) delete cfg.reentry;
       delete cfg.adviceNote;
       cfg.syncedAt = sessionDate;
+      handledCfg[cfg.id||cfg.exerciseId] = true;
+      if (!cfgSnapSameValues(snapBefore, cfgSnap(cfg))) {
+        schedaChanges.push({templateId: activeTpl.id, cfgId: cfg.id||null, exerciseId: cfg.exerciseId, kind:'modifica', before: snapBefore, after: cfgSnap(cfg)});
+        autoRows.push({name: exName(cfg.exerciseId), text: 'come hai scelto con "Modifica": '+fmtCfgShort(cfg), changeIdx: schedaChanges.length-1});
+      }
     });
   }
-  state.sessions.push({date:sessionDate,name:state.activeSession.name,duration:duration,exercises:exercises,totalVolume:totalVolume,totalSets:totalSets,templateIdx:state.activeSession.templateIdx,templateId:state.activeSession.templateId||null});
+  var newSession = {date:sessionDate,name:state.activeSession.name,duration:duration,exercises:exercises,totalVolume:totalVolume,totalSets:totalSets,templateIdx:state.activeSession.templateIdx,templateId:state.activeSession.templateId||null};
+  state.sessions.push(newSession);
+  // 4.13: consigli applicati da soli (modalità automatica). Si calcolano dopo
+  // aver salvato la sessione, così contano anche le serie di oggi. Lo scarico
+  // resta una proposta da confermare in Home.
+  if (activeTpl && autoAdviceOn()) {
+    var doneIds = {};
+    state.activeSession.exercises.forEach(function(sexe){
+      var sCfg = sexe.config || {};
+      if ((sexe.sets||[]).some(function(st){ return st.type==='work' && st.done; })) doneIds[sCfg.templateExerciseId || sCfg.exerciseId] = sCfg.exerciseId;
+    });
+    (activeTpl.exercises||[]).forEach(function(cfg){
+      if (!cfg || !cfg.exerciseId) return;
+      var key = cfg.id && doneIds[cfg.id] ? cfg.id : cfg.exerciseId;
+      if (!doneIds[key]) return;
+      if (handledCfg[cfg.id||cfg.exerciseId] || cfg.reentry) return;
+      var action, r;
+      if (cfg.preDeload) {
+        action = 'restore';
+        r = analyzeExerciseProgress(cfg.exerciseId, activeTpl.id);
+      } else {
+        r = analyzeExerciseProgress(cfg.exerciseId, activeTpl.id);
+        if (!r || !r.action) return;
+        action = r.action;
+      }
+      if (!r) return;
+      if (action === 'deload') {
+        autoRows.push({name: r.name, text: 'proposto uno scarico (fatica): confermalo dalla Home', proposal: true});
+        return;
+      }
+      if (action === 'reentry' || action === 'reentry_active') return;
+      var before = cfgSnap(cfg);
+      var desc = applyAdviceCore(cfg, cfg.exerciseId, action, activeTpl.id, r);
+      if (!desc) return;
+      schedaChanges.push({templateId: activeTpl.id, cfgId: cfg.id||null, exerciseId: cfg.exerciseId, kind: 'auto:'+action, before: before, after: cfgSnap(cfg)});
+      autoRows.push({name: r.name, text: desc, changeIdx: schedaChanges.length-1});
+    });
+  }
+  if (schedaChanges.length) newSession.schedaChanges = schedaChanges;
   state.activeSession=null;
   saveState();
   showToast('Sessione salvata!');
   showPage('home');
+  if (autoRows.length) showAutoSummary(sessionDate, autoRows);
 }
 
 // ============================================================
@@ -5967,7 +6354,7 @@ function showSessionDetail(idx) {
       var isCarry = getExerciseType(e.exerciseId)==='carry';
       var isCardio = getExerciseType(e.exerciseId)==='cardio';
       var incParts = [];
-      if (inc && inc.weight) incParts.push((inc.weight>0?'+':'')+fmtWeight(inc.weight)+'kg peso');
+      if (inc && inc.weight) incParts.push(fmtDelta(inc.weight)+'kg peso');
       if (inc && inc.sets)   incParts.push((inc.sets>0?'+':'')+inc.sets+' serie');
       // sui carry il delta rilevante è la distanza, sul cardio la durata
       if (inc && isCarry && inc.distance) incParts.push((inc.distance>0?'+':'')+inc.distance+'m');
@@ -6050,6 +6437,21 @@ function confirmDeleteSession() {
   // Eliminazione volontaria: sblocca la guardia anti-perdita per questo upload.
   _forceUploadApproved = true;
   _uploadBlockedByGuard = false;
+  // 4.13: se la sessione aveva cambiato la scheda e da allora la scheda non è
+  // stata toccata, si propone di tornare ai valori di prima.
+  var delSess = state.sessions[deleteSessionIdx];
+  var revert = ((delSess && delSess.schedaChanges) || []).filter(function(ch){
+    if (ch.undone) return false;
+    var c = findCfgInTemplate(ch.templateId, ch.cfgId, ch.exerciseId);
+    return c && cfgSnapSameValues(cfgSnap(c), ch.after);
+  });
+  if (revert.length && confirm('Questa sessione aveva aggiornato la scheda ('+(revert.length===1?'1 esercizio':revert.length+' esercizi')+'). Riportare la scheda ai valori di prima?')) {
+    revert.forEach(function(ch){
+      var c = findCfgInTemplate(ch.templateId, ch.cfgId, ch.exerciseId);
+      if (c) cfgSnapRestore(c, ch.before);
+    });
+    renderTemplates();
+  }
   state.sessions.splice(deleteSessionIdx,1);
   deleteSessionIdx = null;
   saveState();
@@ -6061,7 +6463,7 @@ function confirmDeleteSession() {
 // ============================================================
 // PROFILO
 // ============================================================
-var APP_VERSION = '4.12.0';
+var APP_VERSION = '4.13.0';
 function renderAppDiag() {
   var el = document.getElementById('app-diag');
   var verEl = document.getElementById('app-version');
@@ -6116,8 +6518,23 @@ function renderAppDiag() {
       ' · UA: ' + (navigator.userAgent || '').slice(0, 60) + '…';
   } catch (e) { el.textContent = 'n/d'; }
 }
+function selectAutoAdvice(on) {
+  if (!state.profile) state.profile = {name:'Atleta', unit:'kg'};
+  state.profile.autoAdvice = !!on;
+  saveState();
+  renderAutoAdviceChips();
+  showToast(on ? 'Progressione automatica attiva' : 'Progressione manuale: consigli in Home');
+}
+function renderAutoAdviceChips() {
+  var on = autoAdviceOn();
+  document.querySelectorAll('#auto-advice-chips .chip').forEach(function(c){
+    c.classList.toggle('selected', (c.dataset.val==='auto') === on);
+  });
+}
+
 function renderProfilo() {
   renderAppDiag();
+  renderAutoAdviceChips();
   document.getElementById('profile-name').value=state.profile.name||'Atleta';
   var accEl = document.getElementById('profilo-account-info');
   if (accEl) accEl.textContent = currentUser ? ('✅ Connesso come ' + currentUser.email) : '';
@@ -6192,7 +6609,7 @@ function calcPRs() {
     var cur = prs[e.exerciseId];
     if (!cur || w > cur.weight + 1e-9 ||
         (Math.abs(w - cur.weight) < 1e-9 && reps > cur.reps)) {
-      prs[e.exerciseId] = {weight:w, reps:reps, est1rm:w*(1+reps/30)};
+      prs[e.exerciseId] = {weight:w, reps:reps, est1rm:est1RM(w, reps, set.rpe)};
     }
   });});});
   return prs;
@@ -6494,10 +6911,35 @@ var retroExercises = []; // [{exerciseId, sets:[{weight,reps,rpe}]}]
 var retroMuscleFilter = '';
 var editingSessionIdx = null; // null = new retro, number = editing existing session
 
+// 4.13: elenco schede nella sessione retroattiva; senza scelta esplicita si
+// propone quella con più esercizi in comune.
+var retroTplTouched = false;
+function fillRetroTemplateSelect(selectedId) {
+  var sel = document.getElementById('retro-template');
+  if (!sel) return;
+  sel.innerHTML = '<option value="">Nessuna (sessione libera)</option>' + (state.templates||[]).map(function(t){
+    return '<option value="'+escapeHtml(t.id||'')+'"'+(t.id && t.id===selectedId?' selected':'')+'>'+escapeHtml(t.name||'Scheda')+'</option>';
+  }).join('');
+}
+function suggestRetroTemplate() {
+  if (retroTplTouched) return;
+  var sel = document.getElementById('retro-template');
+  if (!sel) return;
+  var ids = retroExercises.map(function(re){ return re.exerciseId; });
+  var best = null, bestN = 0;
+  (state.templates||[]).forEach(function(t){
+    var n = (t.exercises||[]).filter(function(c){ return c && ids.indexOf(c.exerciseId) !== -1; }).length;
+    if (n > bestN) { bestN = n; best = t; }
+  });
+  sel.value = best && best.id ? best.id : '';
+}
+
 function openRetroModal() {
   editingSessionIdx = null;
   retroExercises = [];
   retroMuscleFilter = '';
+  retroTplTouched = false;
+  fillRetroTemplateSelect(null);
   var today = new Date().toISOString().split('T')[0];
   document.getElementById('retro-date').value = today;
   document.getElementById('retro-name').value = '';
@@ -6558,22 +7000,14 @@ function editCurrentSession() {
   // "orfano" faceva lanciare un TypeError e "Modifica" sembrava non fare nulla.
   retroExercises = (s.exercises||[]).map(function(e){
     if (!e || !e.exerciseId) return null;
-    // 1) salvati sull'esercizio
+    // 4.13: solo quanto salvato nella sessione. Prima, in mancanza, si
+    // prendeva il passo fisso della scheda e la sessione risultava con una
+    // progressione mai scelta.
     var inc = hasInc(e.increments) ? e.increments : null;
-    // 2) template collegato alla sessione
-    if (!inc && s.templateId) inc = templateIncrements(s.templateId, e.exerciseId);
-    if (!inc && s.templateIdx != null) {
-      var legacyTpl = state.templates[s.templateIdx];
-      if (legacyTpl && legacyTpl.id) inc = templateIncrements(legacyTpl.id, e.exerciseId);
-    }
-    // 3) qualunque template
-    if (!inc && state.templates) {
-      for (var t=0; t<state.templates.length; t++) {
-        inc = templateIncrements(state.templates[t].id, e.exerciseId);
-        if (inc) break;
-      }
-    }
     return {
+      notes: e.notes || '',
+      nextTarget: e.nextTarget || null,
+      reentryStep: e.reentryStep || null,
       exerciseId: e.exerciseId,
       perSide: !!e.perSide,
       substitutedFor: e.substitutedFor || null,
@@ -6590,6 +7024,9 @@ function editCurrentSession() {
     };
   }).filter(Boolean);
   // Fill form fields
+  retroTplTouched = true;
+  var editTplId = s.templateId || (s.templateIdx != null && state.templates[s.templateIdx] ? state.templates[s.templateIdx].id : null);
+  fillRetroTemplateSelect(editTplId);
   var dateStr = localDateValue(s.date);
   document.getElementById('retro-date').value = dateStr;
   document.getElementById('retro-name').value = s.name||'';
@@ -6603,6 +7040,7 @@ function editCurrentSession() {
 
 function renderRetroExerciseList() {
   document.getElementById('retro-ex-count').textContent = retroExercises.length;
+  suggestRetroTemplate();
   // Always render the "Aggiungi esercizio" button below the list
   document.getElementById('retro-add-btn-wrapper').innerHTML =
     '<button class="btn btn-secondary btn-full" style="margin-bottom:14px;margin-top:'+(retroExercises.length?'10px':'0')+'" onclick="addRetroExercise()">+ Aggiungi esercizio</button>';
@@ -6637,63 +7075,9 @@ function renderRetroExerciseList() {
       '</div>';
     }).join('');
 
-    function incBtn(field, delta) {
-      var v = inc[field] + delta;
-      return 'updateRetroIncrement('+idx+',\''+field+'\','+delta+')';
-    }
-    function incLabel(v) { return (v>0?'+':'')+v; }
-    function incClass(v) { return v>0?'color:var(--green)':v<0?'color:var(--red)':'color:var(--text3)'; }
-    function incLabelKg(v) { return (v>0?'+':'')+fmtWeight(v); }
-
-    var incHtml =
-      '<div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border)">'+
-      '<div style="font-size:10px;color:var(--text3);text-transform:uppercase;letter-spacing:0.5px;margin-bottom:8px">Progressione prossimo allenamento</div>'+
-      '<div style="display:flex;gap:8px;flex-wrap:wrap">'+
-        // weight (non per il cardio, che non ha carico)
-        (isCardio ? '' :
-        '<div style="flex:1;min-width:80px;background:var(--bg4);border-radius:6px;padding:6px 8px;display:flex;align-items:center;justify-content:space-between;gap:4px">'+
-          '<button class="inc-btn" style="width:24px;height:24px;font-size:16px" onclick="updateRetroIncrement('+idx+',\'weight\',-0.5)">−</button>'+
-          '<div style="text-align:center;min-width:36px">'+
-            '<div style="font-size:14px;font-weight:900;'+incClass(inc.weight)+'">'+incLabelKg(inc.weight)+'</div>'+
-            '<div style="font-size:9px;color:var(--text3)">kg</div>'+
-          '</div>'+
-          '<button class="inc-btn" style="width:24px;height:24px;font-size:16px" onclick="updateRetroIncrement('+idx+',\'weight\',0.5)">+</button>'+
-        '</div>')+
-        // sets
-        '<div style="flex:1;min-width:80px;background:var(--bg4);border-radius:6px;padding:6px 8px;display:flex;align-items:center;justify-content:space-between;gap:4px">'+
-          '<button class="inc-btn" style="width:24px;height:24px;font-size:16px" onclick="updateRetroIncrement('+idx+',\'sets\',-1)">−</button>'+
-          '<div style="text-align:center;min-width:36px">'+
-            '<div style="font-size:14px;font-weight:900;'+incClass(inc.sets)+'">'+incLabel(inc.sets)+'</div>'+
-            '<div style="font-size:9px;color:var(--text3)">serie</div>'+
-          '</div>'+
-          '<button class="inc-btn" style="width:24px;height:24px;font-size:16px" onclick="updateRetroIncrement('+idx+',\'sets\',1)">+</button>'+
-        '</div>'+
-        // ripetizioni (o distanza sui carry, o durata sul cardio) — step fissi sulla ladder
-        (function() {
-          var progression = getRepProgression(re.exerciseId);
-          var lastSet = re.sets.length ? re.sets[re.sets.length-1] : null;
-          var cur = isCarry ? ((lastSet && lastSet.distance) || progression[0])
-                            : isCardio ? ((lastSet && lastSet.duration) || progression[0])
-                            : ((lastSet && lastSet.reps) || progression[0]);
-          if (!isFinite(cur)) cur = progression[0];
-          var base = snapToProgression(Math.max(progression[0], cur), progression);
-          var acc = isCarry ? (inc.distance||0) : (inc.reps||0);
-          var target = snapToProgression(base + acc, progression);
-          var isMinR = target <= progression[0], isMaxR = target >= progression[progression.length-1];
-          var repColor = target > base ? 'var(--green)' : target < base ? 'var(--red)' : 'var(--text3)';
-          var unit = isCarry ? 'm' : isCardio ? ' min' : '';
-          var shortUnit = isCarry ? 'm' : isCardio ? 'min' : 'rip';
-          return '<div style="flex:1;min-width:80px;background:var(--bg4);border-radius:6px;padding:6px 8px;display:flex;align-items:center;justify-content:space-between;gap:4px">'+
-            '<button class="inc-btn" style="width:24px;height:24px;font-size:16px;'+(isMinR?'opacity:0.3':'')+ '" '+(isMinR?'disabled':'')+' onclick="updateRetroIncrement('+idx+',\'reps\',-1)">−</button>'+
-            '<div style="text-align:center;min-width:36px">'+
-              '<div style="font-size:13px;font-weight:900;color:'+repColor+'">'+(acc>0?'+':'')+acc+unit+' → '+target+unit+'</div>'+
-              '<div style="font-size:9px;color:var(--text3)">'+shortUnit+' ('+progression.join('→')+unit+')</div>'+
-            '</div>'+
-            '<button class="inc-btn" style="width:24px;height:24px;font-size:16px;'+(isMaxR?'opacity:0.3':'')+ '" '+(isMaxR?'disabled':'')+' onclick="updateRetroIncrement('+idx+',\'reps\',1)">+</button>'+
-          '</div>';
-        })()+
-      '</div>'+
-      '</div>';
+    // 4.13: il pannello "progressione" delle sessioni retroattive non veniva
+    // mai applicato alla scheda: rimosso per non dare un'informazione falsa.
+    var incHtml = '';
 
     return '<div style="background:var(--bg3);border:1px solid var(--border);border-radius:var(--radius-sm);padding:12px;margin-bottom:10px">'+
       // Header: reorder + name + actions
@@ -6900,12 +7284,19 @@ function saveRetroSession() {
       volume: vol,
       perSide: sides > 1,
       substitutedFor: re.substitutedFor || null,
-      notes: '',
-      increments: normInc(re.increments)
+      notes: re.notes || '',
+      increments: normInc(re.increments),
+      nextTarget: re.nextTarget || null,
+      reentryStep: re.reentryStep || null
     };
   });
 
   var existing = editingSessionIdx !== null ? state.sessions[editingSessionIdx] : null;
+  // 4.13: la scheda collega la sessione ai consigli di quella scheda.
+  var tplSel = document.getElementById('retro-template');
+  var tplId = tplSel ? (tplSel.value || null) : (existing ? existing.templateId || null : null);
+  var tplIdx = tplId ? findTemplateIndexById(tplId) : -1;
+  var tplFields = {templateId: tplId, templateIdx: tplIdx >= 0 ? tplIdx : null};
 
   if (existing) {
     // Update existing session, preserve fields we don't edit (templateIdx, retro flag, etc.)
@@ -6916,14 +7307,14 @@ function saveRetroSession() {
       exercises: exercises,
       totalVolume: totalVolume,
       totalSets: totalSets
-    });
+    }, tplFields);
     state.sessions.sort(function(a,b){return new Date(a.date)-new Date(b.date);});
     saveState();
     closeModal('modal-retro');
     renderStorico();
     showToast('Sessione aggiornata!');
   } else {
-    var newSession = {date: isoFromLocalDate(date), name:name, duration:durMin*60, exercises:exercises, totalVolume:totalVolume, totalSets:totalSets, retro:true};
+    var newSession = Object.assign({date: isoFromLocalDate(date), name:name, duration:durMin*60, exercises:exercises, totalVolume:totalVolume, totalSets:totalSets, retro:true}, tplFields);
     state.sessions.push(newSession);
     state.sessions.sort(function(a,b){return new Date(a.date)-new Date(b.date);});
     saveState();
@@ -7064,6 +7455,8 @@ function _initApp() {
     showPage('allenamento');
   } else {
     renderHome();
+    // 4.13: una volta sola, dopo l'aggiornamento.
+    if (!cloudBlocked) setTimeout(maybeRunSchedaCheckOnce, 400);
   }
   checkBackupReminder();
 }
