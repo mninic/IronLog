@@ -1551,8 +1551,56 @@ function decideProgressionAction(r) {
     if (lastRpe!=null && lastRpe <= tgt-1) r.stepFactor = 2;
     return 'progress';
   }
+  // 4.14: non a tetto ma RPE almeno 1 punto sotto l'obiettivo: si
+  // aumentano le ripetizioni quanto servono per arrivare all'RPE obiettivo
+  // (RIR attuale − RIR obiettivo), restando dentro la scala.
+  if (lastRpe!=null && lastRpe <= tgt-1 && intensifyAllowed(r)) {
+    var ip = intensifyTarget(r);
+    if (ip) { r.intensify = ip; return 'intensify'; }
+  }
   // Non a tetto: stallo solo se la prestazione è ferma da 3+ sessioni.
   return r.stallCount>=3 ? 'consolidate' : null;
+}
+
+function intensifyAllowed(r) {
+  return !r.fixed && (r.type==='strength' || r.type==='bodyweight' || r.type==='power');
+}
+
+// Ripetizioni per raggiungere l'RPE obiettivo e, in alternativa, il carico
+// equivalente alle ripetizioni di oggi (dal 1RM stimato con RIR).
+// Es. panca 40 kg × 6 a RPE 6, obiettivo 8: RIR 4 → 2, quindi 40 kg × 8,
+// oppure 42,5 kg × 6.
+function intensifyTarget(r) {
+  var last = r.last; if (!last || last.avgRpe==null) return null;
+  var ladder = r.ladder, maxReps = ladder[ladder.length-1];
+  var cur = last.topVal || last.val || 0;
+  if (!cur || cur >= maxReps) return null;
+  var tgt = r.targetRpe || 8;
+  var gap = Math.max(1, Math.round((10 - last.avgRpe) - (10 - tgt)));
+  var want = cur + gap;
+  var above = ladder.filter(function(v){ return v > cur; });
+  if (!above.length) return null;
+  var within = above.filter(function(v){ return v <= want; });
+  var reps = within.length ? within[within.length-1] : above[0];
+  var p = currentPrescription(r.exerciseId, r.templateId);
+  var weight = p.weight || last.topWeight || 0;
+  var altWeight = 0;
+  if (r.canLoad && weight > 0) {
+    var e1 = est1RM(weight, cur, last.avgRpe);
+    var step = weightStepFor(r.exerciseId, p.cfg, weight);
+    altWeight = Math.round((e1 / (1 + (cur + (10 - tgt)) / 30)) / step) * step;
+    if (altWeight <= weight) altWeight = snapWeight(weight + step);
+  }
+  return {reps: reps, curReps: cur, weight: weight, sets: p.sets || 3, rpe: last.avgRpe, targetRpe: tgt,
+          rir: Math.round((10 - last.avgRpe)*10)/10, targetRir: 10 - tgt, altWeight: altWeight, wantReps: want, maxReps: maxReps};
+}
+
+function intensifyText(ip, loaded) {
+  var w = loaded && ip.weight ? fmtWeight(ip.weight)+' kg × ' : '';
+  var txt = 'RPE '+ip.rpe+' con '+ip.curReps+' rip (RIR '+ip.rir+'): per arrivare a RPE '+ip.targetRpe+' la prossima volta fai '+w+ip.reps+' rip × '+ip.sets;
+  if (ip.wantReps > ip.maxReps) txt += ' (massimo della scala: se resta facile, la volta dopo sale il carico)';
+  if (ip.altWeight) txt += '. In alternativa: '+fmtWeight(ip.altWeight)+' kg × '+ip.curReps+' rip';
+  return txt + '.';
 }
 
 // Config dell'esercizio dentro un template (o null se non e' in nessun template).
@@ -1867,7 +1915,7 @@ function markAdvice(cfg, exId, templateId) {
 
 // 4.12: i consigli scrivono in cfg.adviceNote e non toccano più le note
 // dell'utente. Le note scritte dalle versioni precedenti vengono ripulite.
-var AUTO_NOTE_RE = /^(SCARICO|CONSOLIDA|RIENTRO) —|^Progressione —|^A tetto a corpo libero —/;
+var AUTO_NOTE_RE = /^(SCARICO|CONSOLIDA|RIENTRO|RPE BASSO) —|^Progressione —|^A tetto a corpo libero —/;
 function stripAutoNote(cfg) {
   if (cfg && cfg.notes && AUTO_NOTE_RE.test(cfg.notes)) cfg.notes = '';
 }
@@ -1990,6 +2038,16 @@ function applyAdviceCore(cfg, exId, action, templateId, r) {
     applyDeloadToCfg(cfg, exId, templateId);
     return 'scarico: '+fmtCfgShort(cfg);
   }
+  if (action==='intensify') {
+    var ip = (r && r.intensify) || null;
+    if (!ip) return null;
+    stripAutoNote(cfg);
+    if (cfg.reps !== undefined) cfg.reps = ip.reps;
+    if (cfgAllowsWeight(cfg) && ip.weight) cfg.weight = ip.weight;
+    cfg.adviceNote = 'RPE BASSO — '+intensifyText(ip, cfgAllowsWeight(cfg));
+    markAdvice(cfg, exId, templateId);
+    return 'RPE '+ip.rpe+' (obiettivo '+ip.targetRpe+'): '+fmtCfgShort(cfg)+(ip.altWeight ? ' · oppure '+fmtWeight(ip.altWeight)+' kg × '+ip.curReps : '');
+  }
   var presc = (action==='consolidate') ? consolidatePrescription(exId, templateId)
             : progressionPrescription(exId, templateId, r && r.stepFactor);
   cfg.sets = presc.sets;
@@ -2106,7 +2164,7 @@ function getProgressionAdvice() {
       out.push(r);
     });
   });
-  var order = {deload:0, restore:1, reentry:2, reentry_active:3, sync:4, variant:5, consolidate:6, progress:7};
+  var order = {deload:0, restore:1, reentry:2, reentry_active:3, sync:4, variant:5, intensify:6, consolidate:7, progress:8};
   out.sort(function(a,b){
     var oa = order[a.action]!=null ? order[a.action] : 9;
     var ob = order[b.action]!=null ? order[b.action] : 9;
@@ -2204,6 +2262,7 @@ function renderProgressionAdvisor() {
     sync:       {color:'#2ed1c4',       tag:'AGGIORNA',   btn:'✎ Aggiorna scheda'},
     variant:    {color:'#a855f7',       tag:'VARIANTE',   btn:'＋ Aggiungi difficoltà'},
     consolidate:{color:'#1e90ff',       tag:'CONSOLIDA',  btn:'✓ Ripeti lo stesso carico'},
+    intensify:  {color:'#2ed1c4',       tag:'RPE BASSO',  btn:'⬆ Aumenta ripetizioni'},
     progress:   {color:'var(--accent)', tag:'PROGRESSI',  btn:'⬆ Applica progressione'}
   };
 
@@ -2283,6 +2342,8 @@ function renderProgressionAdvisor() {
         reason = 'Tetto raggiunto'+(r.streak>1?' da '+r.streak+' sessioni':'')+'.';
       }
       body = reason+' Prossima settimana: <b>'+presc.sets+'×'+nextVal+unit+(presc.loaded?' @ '+presc.weight+'kg':'')+'</b> ('+presc.loadLabel+').';
+    } else if (r.action==='intensify') {
+      body = escapeHtml(intensifyText(r.intensify, r.canLoad));
     } else if (r.action==='consolidate') {
       var cpresc = consolidatePrescription(r.exerciseId, r.templateId);
       if (r.atCeiling) {
@@ -5181,6 +5242,7 @@ function adviceShort(r) {
   try {
     if (r.action==='progress') { var pp = progressionPrescription(r.exerciseId, r.templateId, r.stepFactor); return 'PROGRESSI '+pp.loadLabel+(pp.loaded?' → '+fmtWeight(pp.weight)+' kg':''); }
     if (r.action==='consolidate') return 'CONSOLIDA, stesso carico';
+    if (r.action==='intensify') return 'RPE BASSO → '+(r.intensify.weight&&r.canLoad?fmtWeight(r.intensify.weight)+' kg × ':'')+r.intensify.reps+' rip';
     if (r.action==='deload') { var dp = deloadPrescription(r.exerciseId, r.templateId); return 'SCARICO '+dp.sets+'×'+dp.reps+(dp.loaded?' @ '+fmtWeight(dp.weight)+' kg':''); }
     if (r.action==='reentry') { var rp = reentryPrescription(r.exerciseId, r.templateId, r.pauseDays); return 'RIENTRO '+fmtStages(rp.stages)+(rp.loaded?' (obiettivo '+fmtWeight(rp.targetWeight)+' kg)':''); }
     if (r.action==='sync') return 'AGGIORNA SCHEDA a '+(r.deviation.weight?fmtWeight(r.deviation.weight)+' kg × ':'')+r.deviation.reps;
@@ -6463,7 +6525,7 @@ function confirmDeleteSession() {
 // ============================================================
 // PROFILO
 // ============================================================
-var APP_VERSION = '4.13.0';
+var APP_VERSION = '4.14.0';
 function renderAppDiag() {
   var el = document.getElementById('app-diag');
   var verEl = document.getElementById('app-version');
