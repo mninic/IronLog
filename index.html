@@ -1309,6 +1309,9 @@ function exerciseLog(exId, templateId) {
     var topAtMax = top.filter(function(x){ return x.val>=maxReps; }).length;
     var misses = sets.length - topAtMax;
     var atCeiling = topAtMax>=1 && misses<=1 && top.length>=sets.length-1;
+    // 4.11: ripetizioni (o metri) chiuse in tutte le serie al carico piu' alto.
+    // Si prende il minimo: e' il valore davvero consolidato a quel carico.
+    var topVal = Math.min.apply(null, top.map(function(x){ return x.val; }));
 
     var rpes = sets.map(function(x){ return x.rpe; }).filter(function(x){ return x!=null; });
     out.push({
@@ -1319,6 +1322,8 @@ function exerciseLog(exId, templateId) {
       distance: best.distance,
       weight: best.weight,
       topWeight: maxW,
+      topVal: topVal,
+      decided: hasInc(normInc(entry.increments)),
       rpe: best.rpe,
       avgRpe: rpes.length ? Math.round(rpes.reduce(function(a,b){return a+b;},0)/rpes.length*10)/10 : null,
       sets: work.length,
@@ -1420,11 +1425,16 @@ function analyzeExerciseProgress(exId, templateId) {
     avgRpeCycle: avgRpeCycle
   };
 
+  r.deviation = schedaDeviation(exId, templateId);
   r.action = decideProgressionAction(r);
+  // 4.11: nessun altro consiglio, ma lo storico non coincide con la scheda:
+  // si propone di allinearla a quanto fatto davvero.
+  if (!r.action && r.deviation && r.daysSince < DELOAD_ABANDON_DAYS) r.action = 'sync';
   return r;
 }
 
 // 'progress' | 'consolidate' | 'deload' | 'reentry' | 'variant' | null
+// ('sync' viene aggiunto da analyzeExerciseProgress, vedi schedaDeviation)
 // 7.7 tiene separati promemoria di progressione e deload; 7.8 distingue la
 // pausa (rientro) dallo stallo vero (prestazione ferma).
 function decideProgressionAction(r) {
@@ -1466,12 +1476,64 @@ function findTemplateExercise(exId, templateId) {
   return null;
 }
 
-// Dove trovare i valori attuali: template se presente, altrimenti ultima sessione
+// 4.11: ultimo momento in cui la scheda e' stata decisa esplicitamente
+// (consiglio applicato, modifica manuale, delta scelto in sessione).
+function schedaReferenceAt(cfg) {
+  if (!cfg) return '';
+  var ref = '';
+  [cfg.advice && cfg.advice.at, cfg.editedAt, cfg.syncedAt].forEach(function(d){
+    if (d && d > ref) ref = d;
+  });
+  return ref;
+}
+
+// 4.11: la scheda resta la fonte della sessione, ma se nell'ultima sessione
+// (successiva all'ultima decisione sulla scheda) si e' lavorato con un carico
+// diverso o con piu' ripetizioni, i consigli devono partire da li'. Prima
+// con scheda a 2 kg × 5 e sessione a 5 kg × 4 la progressione proponeva 3 kg.
+// Ritorna {weight, reps} effettivi oppure null se la scheda e' allineata.
+function schedaDeviation(exId, templateId) {
+  var found = findTemplateExercise(exId, templateId);
+  if (!found || found.cfg.preDeload) return null;
+  var cfg = found.cfg;
+  var log = exerciseLog(exId, templateId);
+  if (!log.length) return null;
+  var last = log[log.length-1];
+  var ref = schedaReferenceAt(cfg);
+  if (ref && (last.date||'') <= ref) return null;
+  // Delta scelto in sessione ("Modifica"): la scheda e' gia' stata decisa.
+  if (last.decided) return null;
+  var isCarry = getExerciseType(exId)==='carry';
+  var loaded = cfgAllowsWeight(cfg);
+  var cfgW = snapWeight(cfg.weight);
+  var cfgV = isCarry ? (cfg.distance||0) : (cfg.reps||0);
+  var lastW = loaded ? snapWeight(last.topWeight) : cfgW;
+  var lastV = last.topVal || 0;
+  var weightDiff = loaded && Math.abs(lastW - cfgW) > WEIGHT_STEP/2;
+  // A pari carico conta solo un aumento: una giornata storta non abbassa la scheda.
+  var valUp = !weightDiff && lastV > cfgV;
+  if (!weightDiff && !valUp) return null;
+  return {weight: lastW, reps: lastV || cfgV, fromWeight: cfgW, fromReps: cfgV, date: last.date};
+}
+
+// Dove trovare i valori attuali: template se presente, altrimenti ultima sessione.
+// 4.11: se lo storico recente si discosta dalla scheda, valgono i valori
+// eseguiti davvero (vedi schedaDeviation).
 function currentPrescription(exId, templateId) {
   var isCarry = getExerciseType(exId)==='carry';
   var found = findTemplateExercise(exId, templateId);
   // per i carry 'reps' ospita i metri: serve solo ai calcoli interni della scheda
-  if (found) return {found:found, cfg:found.cfg, weight:snapWeight(found.cfg.weight), sets:found.cfg.sets||0, reps:isCarry?(found.cfg.distance||0):(found.cfg.reps||0), rest:found.cfg.rest||0};
+  if (found) {
+    var dev = schedaDeviation(exId, templateId);
+    return {
+      found:found, cfg:found.cfg,
+      weight: dev ? dev.weight : snapWeight(found.cfg.weight),
+      sets: found.cfg.sets||0,
+      reps: dev ? dev.reps : (isCarry?(found.cfg.distance||0):(found.cfg.reps||0)),
+      rest: found.cfg.rest||0,
+      deviation: dev
+    };
+  }
   var log = exerciseLog(exId, templateId);
   var last = log.length ? log[log.length-1] : null;
   return {found:null, cfg:null, weight:last?snapWeight(last.weight):0, sets:last?last.sets:0, reps:last?last.val:0, rest:0};
@@ -1665,6 +1727,19 @@ function applyProgressionAdvice(exId, action, templateId) {
     return;
   }
 
+  if (action==='sync') {
+    var sp = currentPrescription(exId, templateId);
+    if (!sp.deviation) { showToast('Scheda già allineata'); return; }
+    if (isCarry && cfg.distance !== undefined) cfg.distance = sp.reps;
+    else if (!isCarry && cfg.reps !== undefined) cfg.reps = sp.reps;
+    if (cfgAllowsWeight(cfg) && cfg.weight !== undefined) cfg.weight = sp.weight;
+    markAdvice(cfg, exId, templateId);
+    saveState();
+    renderTemplates(); renderHome(); renderProgressionAdvisor();
+    showToast('Scheda aggiornata: '+r.name);
+    return;
+  }
+
   if (action==='deload') {
     applyDeloadToCfg(cfg, exId, templateId);
     saveState();
@@ -1765,7 +1840,7 @@ function getProgressionAdvice() {
       out.push(r);
     });
   });
-  var order = {deload:0, restore:1, reentry:2, variant:3, consolidate:4, progress:5};
+  var order = {deload:0, restore:1, reentry:2, sync:3, variant:4, consolidate:5, progress:6};
   out.sort(function(a,b){
     var oa = order[a.action]!=null ? order[a.action] : 9;
     var ob = order[b.action]!=null ? order[b.action] : 9;
@@ -1860,6 +1935,7 @@ function renderProgressionAdvisor() {
     deload:     {color:'var(--green)', tag:'DELOAD',     btn:'🔄 Applica deload'},
     restore:    {color:'var(--accent)', tag:'RIPRISTINA', btn:'↩ Ripristina carico'},
     reentry:    {color:'#ff9f43',       tag:'RIENTRO',    btn:'↩ Riparti'},
+    sync:       {color:'#2ed1c4',       tag:'AGGIORNA',   btn:'✎ Aggiorna scheda'},
     variant:    {color:'#a855f7',       tag:'VARIANTE',   btn:'＋ Aggiungi difficoltà'},
     consolidate:{color:'#1e90ff',       tag:'CONSOLIDA',  btn:'✓ Ripeti lo stesso carico'},
     progress:   {color:'var(--accent)', tag:'PROGRESSI',  btn:'⬆ Applica progressione'}
@@ -1899,6 +1975,11 @@ function renderProgressionAdvisor() {
     } else if (r.action==='reentry') {
       var rpresc = reentryPrescription(r.exerciseId, r.templateId, r.daysSince);
       body = 'Ultima sessione <b>'+r.daysSince+' giorni fa</b>. Riparti da <b>'+(rpresc.loaded?rpresc.weight+'kg':'corpo libero')+'</b> ('+rpresc.loadLabel+') per 1-2 sessioni, poi riprendi la progressione.';
+    } else if (r.action==='sync') {
+      var dv = r.deviation;
+      var sLoaded = cfgAllowsWeight((findTemplateExercise(r.exerciseId, r.templateId)||{}).cfg || {exerciseId:r.exerciseId});
+      var fmtSV = function(w, v){ return (sLoaded ? fmtWeight(w)+'kg × ' : '')+v+unit; };
+      body = 'Nell\'ultima sessione hai fatto <b>'+fmtSV(dv.weight, dv.reps)+'</b>, la scheda prevede ancora <b>'+fmtSV(dv.fromWeight, dv.fromReps)+'</b>. Aggiorna la scheda per ripartire da lì la prossima volta.';
     } else if (r.action==='variant') {
       body = 'A tetto a corpo libero (<b>'+curVal+unit+'</b>). Aggiungi zavorra, passa a una variante più difficile o estendi il tetto (<b>'+r.ladder.join('–')+'+</b>).';
     } else {
@@ -1909,7 +1990,7 @@ function renderProgressionAdvisor() {
       } else if (r.type==='carry') {
         body = 'Ultima: <b>'+curVal+'m'+(lastW?' @ '+lastW:'')+'</b>. Prossimo passo: <b>'+ppresc.loadLabel+'</b>.';
       } else {
-        body = 'Ultima serie <b>'+curVal+unit+(r.loaded?' @ '+lastW:'')+'</b>. Prossimo passo: <b>'+ppresc.loadLabel+'</b>, riparte da '+pnext+unit+'.';
+        body = 'Ultima serie <b>'+curVal+unit+(r.loaded?' @ '+lastW:'')+'</b>. Prossimo passo: <b>'+ppresc.loadLabel+(ppresc.loaded?' → '+fmtWeight(ppresc.weight)+'kg':'')+'</b>, riparte da '+pnext+unit+'.';
       }
     }
 
@@ -3821,9 +3902,16 @@ function saveExerciseConfig() {
       if (prevCfg && prevCfg.id) cfg.id = prevCfg.id;
       if (prevCfg && prevCfg.advice) cfg.advice = prevCfg.advice;
       if (prevCfg && prevCfg.preDeload) cfg.preDeload = prevCfg.preDeload;
+      if (prevCfg && prevCfg.syncedAt) cfg.syncedAt = prevCfg.syncedAt;
+      // 4.11: peso o ripetizioni scelti a mano sono una decisione esplicita:
+      // lo storico precedente non deve proporre di riallineare la scheda.
+      var prescChanged = !prevCfg || snapWeight(prevCfg.weight) !== cfg.weight ||
+        (prevCfg.reps||0) !== cfg.reps || (prevCfg.distance||0) !== cfg.distance;
+      if (prescChanged) cfg.editedAt = new Date().toISOString();
+      else if (prevCfg && prevCfg.editedAt) cfg.editedAt = prevCfg.editedAt;
       editingTemplateExercises[configExerciseIdx]=cfg;
     }
-    else editingTemplateExercises.push(cfg);
+    else { cfg.editedAt = new Date().toISOString(); editingTemplateExercises.push(cfg); }
     closeModal('modal-exercise-config');
     renderTplExerciseList();
     showToast('Esercizio salvato');
@@ -4951,6 +5039,9 @@ function confirmFinishSession() {
   // esplicito nel pannello "Progressione". L'incremento fisso della scheda
   // resta invariato (prima veniva sostituito dal delta della sessione, di
   // solito 0, e spariva dopo il primo allenamento).
+  // 4.11: la stessa data marca la sessione e le scelte fatte nel pannello
+  // "Progressione", così la scheda risulta già decisa per questa sessione.
+  var sessionDate = new Date().toISOString();
   var activeTpl = findTemplateById(state.activeSession.templateId) ||
     (state.activeSession.templateIdx !== null && state.activeSession.templateIdx !== undefined
       ? state.templates[state.activeSession.templateIdx] : null);
@@ -4985,9 +5076,10 @@ function confirmFinishSession() {
         }
       }
       cfg.sets = Math.max(1, (cfg.sets||3) + (inc.sets||0));
+      cfg.syncedAt = sessionDate;
     });
   }
-  state.sessions.push({date:new Date().toISOString(),name:state.activeSession.name,duration:duration,exercises:exercises,totalVolume:totalVolume,totalSets:totalSets,templateIdx:state.activeSession.templateIdx,templateId:state.activeSession.templateId||null});
+  state.sessions.push({date:sessionDate,name:state.activeSession.name,duration:duration,exercises:exercises,totalVolume:totalVolume,totalSets:totalSets,templateIdx:state.activeSession.templateIdx,templateId:state.activeSession.templateId||null});
   state.activeSession=null;
   saveState();
   showToast('Sessione salvata!');
@@ -5635,7 +5727,7 @@ function confirmDeleteSession() {
 // ============================================================
 // PROFILO
 // ============================================================
-var APP_VERSION = '4.10.0';
+var APP_VERSION = '4.11.0';
 function renderAppDiag() {
   var el = document.getElementById('app-diag');
   var verEl = document.getElementById('app-version');
