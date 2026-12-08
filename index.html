@@ -6581,6 +6581,49 @@ function confirmDeleteSession() {
 // PROFILO
 // ============================================================
 var APP_VERSION = '5.0.0';
+
+// Controllo aggiornamenti. Su iPhone la PWA può restare "congelata" in memoria
+// per giorni e continuare a mostrare una versione vecchia dell'app. Quando
+// l'app torna in primo piano si confronta la versione con quella sul server:
+// se è cambiata compare una barra per ricaricare. La sessione in corso resta
+// salvata sul dispositivo, quindi ricaricare non perde nulla.
+var _updateCheckAt = 0;
+var _updateOffered = null;
+async function checkForAppUpdate(force) {
+  if (location.protocol !== 'https:' && location.protocol !== 'http:') return;
+  if (!force && Date.now() - _updateCheckAt < 60000) return;
+  _updateCheckAt = Date.now();
+  try {
+    var r = await fetch('index.html?check=' + Date.now(), { cache: 'no-store' });
+    if (!r.ok) return;
+    var m = /var APP_VERSION = '([^']+)'/.exec(await r.text());
+    if (!m || m[1] === APP_VERSION || m[1] === _updateOffered) return;
+    _updateOffered = m[1];
+    _showUpdateBar(m[1]);
+  } catch (e) {}
+}
+function _showUpdateBar(ver) {
+  var bar = document.getElementById('update-bar');
+  if (!bar) {
+    bar = document.createElement('div');
+    bar.id = 'update-bar';
+    bar.style.cssText = 'position:fixed;left:12px;right:12px;top:calc(env(safe-area-inset-top,0px) + 10px);z-index:10000;' +
+      'background:var(--accent);color:#000;border-radius:12px;padding:10px 14px;display:flex;align-items:center;gap:10px;' +
+      'font-size:14px;font-weight:700;box-shadow:0 6px 20px rgba(0,0,0,.5)';
+    document.body.appendChild(bar);
+  }
+  bar.innerHTML = '<span style="flex:1">🆕 Nuova versione v' + escapeHtml(ver) + ' (hai v' + escapeHtml(APP_VERSION) + ')</span>' +
+    '<button class="btn btn-xs" style="background:#000;color:var(--accent);border:none" onclick="applyAppUpdate()">Aggiorna</button>';
+}
+function applyAppUpdate() {
+  try { _saveToLocal(); } catch (e) {}
+  location.reload();
+}
+document.addEventListener('visibilitychange', function() {
+  if (document.visibilityState === 'visible') checkForAppUpdate(false);
+});
+setTimeout(function(){ checkForAppUpdate(true); }, 5000);
+setInterval(function(){ if (document.visibilityState === 'visible') checkForAppUpdate(true); }, 30 * 60000);
 function renderAppDiag() {
   var el = document.getElementById('app-diag');
   var verEl = document.getElementById('app-version');

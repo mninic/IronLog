@@ -7,7 +7,7 @@
    si usa l'ultima copia salvata, cosi' l'app si apre comunque e lavora in
    locale. Le chiamate /api/ non passano mai dalla cache. */
 
-var CACHE = 'ironlog-shell-v1';
+var CACHE = 'ironlog-shell-v2';
 var NET_TIMEOUT_MS = 4000;
 
 self.addEventListener('install', function () {
@@ -44,7 +44,9 @@ self.addEventListener('fetch', function (event) {
     var timer = setTimeout(function () {
       fromCache().then(function (hit) { if (hit && !done) { done = true; resolve(hit); } });
     }, NET_TIMEOUT_MS);
-    fetch(req).then(function (res) {
+    // no-cache: il browser ricontrolla sempre con il server invece di usare
+    // la sua copia HTTP, che poteva restituire una versione vecchia dell'app.
+    fetch(req.url, { cache: 'no-cache', credentials: 'same-origin' }).then(function (res) {
       clearTimeout(timer);
       if (res && res.ok) {
         var copy = res.clone();
