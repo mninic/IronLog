@@ -1911,25 +1911,58 @@ function completeReentryNow(cfg) {
 // lo richiede.
 function applyTemplateReentry(templateId) {
   var t = findTemplateById(templateId); if (!t) return;
-  var n = 0;
+  var n = 0, changed = [];
   getProgressionAdvice().forEach(function(r){
     if (splitTplRef(r.templateId).tplId !== templateId || r.action !== 'reentry') return;
     var te = findTemplateExercise(r.exerciseId, r.templateId);
     if (!te) return;
     applyReentryToCfg(te.cfg, r.exerciseId, r.templateId, r.pauseDays);
+    changed.push(te.cfg);
     n++;
   });
   if (!n) { showToast('Nessun esercizio da far rientrare'); return; }
+  refreshActiveSessionFromScheda(changed);
   saveState();
   renderTemplates(); renderHome(); renderProgressionAdvisor();
   showToast('Rientro avviato su "'+(t.name||'scheda')+'": '+n+' esercizi');
+}
+
+// Un consiglio applicato con un allenamento già aperto sulla stessa scheda
+// deve arrivare anche alla sessione: prima la scheda cambiava ma la sessione
+// mostrava ancora i vecchi carichi e il vecchio consiglio. Si ricostruiscono
+// solo gli esercizi non ancora iniziati (nessuna serie fatta, nessuna nota o
+// tag), così non si perde niente di quanto già registrato.
+function refreshActiveSessionFromScheda(cfgs) {
+  var s = state.activeSession;
+  if (!s || !s.templateId || !cfgs || !cfgs.length) return 0;
+  var n = 0;
+  (s.exercises || []).forEach(function(ex, i){
+    if (!ex || !ex.config) return;
+    var cfg = findTemplateExerciseCfg(s.templateId, ex.config);
+    if (!cfg || cfgs.indexOf(cfg) === -1) return;
+    if (ex.config.substitutedFor || ex.config.exerciseId !== cfg.exerciseId) return;
+    var touched = (ex.sets || []).some(function(st){
+      return st && (st.done || st.note || (st.tags && st.tags.length));
+    });
+    if (touched) {
+      // Esercizio già iniziato: le serie restano com'erano, si aggiorna solo la nota.
+      ex.config.adviceNote = cfg.adviceNote || '';
+      return;
+    }
+    s.exercises[i] = buildSessionExercise(cfg);
+    n++;
+  });
+  if (document.getElementById('session-exercises')) renderSessionExercises();
+  return n;
 }
 
 function skipTemplateReentry(templateId) {
   var t = findTemplateById(templateId); if (!t) return;
   if (!confirm('Riportare subito tutti gli esercizi di "'+(t.name||'scheda')+'" al carico pieno?')) return;
   var n = 0;
-  (t.exercises||[]).forEach(function(cfg){ if (completeReentryNow(cfg)) n++; });
+  var changed = [];
+  (t.exercises||[]).forEach(function(cfg){ if (completeReentryNow(cfg)) { n++; changed.push(cfg); } });
+  refreshActiveSessionFromScheda(changed);
   saveState();
   renderTemplates(); renderHome(); renderProgressionAdvisor();
   showToast(n ? 'Carico pieno ripristinato su '+n+' esercizi' : 'Nessun rientro in corso');
@@ -2151,6 +2184,7 @@ function applyProgressionAdvice(exId, action, templateId) {
   }
   var desc = applyAdviceCore(cfg, exId, action, templateId, r);
   if (!desc) { showToast(action==='restore' ? 'Nessuno scarico da annullare' : 'Niente da applicare'); return; }
+  refreshActiveSessionFromScheda([cfg]);
   saveState();
   renderTemplates(); renderHome(); renderProgressionAdvisor();
   showToast(r.name+': '+desc);
@@ -2274,7 +2308,7 @@ function snoozeDeloadHint() {
 // restano salvati in ogni esercizio (preDeload) per poterli ripristinare.
 function applyGlobalDeload() {
   if (!confirm('Applicare lo scarico a tutti gli esercizi allenati negli ultimi 30 giorni?')) return;
-  var n = 0;
+  var n = 0, deloaded = [];
   (state.templates || []).forEach(function(t){
     (t.exercises||[]).forEach(function(cfg){
       if (!cfg || !cfg.exerciseId || cfg.preDeload) return;
@@ -2283,10 +2317,12 @@ function applyGlobalDeload() {
       var days = Math.round((Date.now()-new Date(log[log.length-1].date).getTime())/86400000);
       if (days > 30) return;
       applyDeloadToCfg(cfg, cfg.exerciseId, t.id);
+      deloaded.push(cfg);
       n++;
     });
   });
   if (!n) { showToast('Nessun esercizio recente da scaricare'); return; }
+  refreshActiveSessionFromScheda(deloaded);
   if (!state.profile) state.profile = {name:'Atleta',unit:'kg'};
   state.profile.deloadHintSnoozedAt = new Date().toISOString();
   saveState();
@@ -3315,6 +3351,18 @@ async function _onLogin(user) {
   // altrimenti il sync successivo sovrascriverebbe il cloud con dati vuoti.
   var cloudResult = await loadFromCloud();
   var localParsed = _readLocalState();
+
+  // La sessione in corso vive solo sul dispositivo. Va rimessa in memoria
+  // PRIMA di allineare i dati: l'allineamento riscrive il salvataggio locale
+  // e, con state.activeSession ancora vuoto, cancellava allenamento in corso,
+  // note e recupero ogni volta che l'app veniva riaperta.
+  if (localParsed && localParsed.activeSession && !state.activeSession) {
+    state.activeSession = localParsed.activeSession;
+    if (localParsed.restEndTime && localParsed.restSecondsMax && !restEndTime) {
+      restEndTime = localParsed.restEndTime;
+      restSecondsMax = localParsed.restSecondsMax;
+    }
+  }
 
   cloudReadStatus = cloudResult.status;
   cloudReadError  = cloudResult.error || '';
