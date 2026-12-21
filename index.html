@@ -2001,6 +2001,22 @@ function markAdvice(cfg, exId, templateId) {
 // 4.12: i consigli scrivono in cfg.adviceNote e non toccano più le note
 // dell'utente. Le note scritte dalle versioni precedenti vengono ripulite.
 var AUTO_NOTE_RE = /^(SCARICO|CONSOLIDA|RIENTRO|RPE BASSO) —|^Progressione —|^A tetto a corpo libero —/;
+// 5.0.1: la nota di un consiglio vale per l'allenamento successivo e basta.
+// Prima restava sulla scheda per sempre ("RPE BASSO — fai 6 kg × 15...")
+// anche dopo aver già superato quel carico. Se dopo il consiglio è stata
+// registrata una sessione di quell'esercizio in quella scheda, la nota è
+// superata e non si mostra più. Il rientro a tappe ha la sua nota a parte.
+function activeAdviceNote(cfg, templateId) {
+  if (!cfg || !cfg.adviceNote) return '';
+  if (cfg.reentry) return cfg.adviceNote;
+  var at = cfg.advice && cfg.advice.at;
+  if (!at || !cfg.exerciseId) return cfg.adviceNote;
+  var t = templateId ? findTemplateById(templateId) : null;
+  var log = exerciseLog(cfg.exerciseId, t ? tplRef(t, cfg) : templateId);
+  var last = log.length ? (log[log.length-1].date || '') : '';
+  return (last && last > at) ? '' : cfg.adviceNote;
+}
+
 function stripAutoNote(cfg) {
   if (cfg && cfg.notes && AUTO_NOTE_RE.test(cfg.notes)) cfg.notes = '';
 }
@@ -3830,7 +3846,7 @@ function renderTemplates() {
       var ex=findExercise(e.exerciseId);
       if (!ex) return '';
       var tag = e.reentry ? ' <span style="color:#ff9f43;font-weight:700">↩ rientro '+(e.reentry.step+1)+'/'+e.reentry.stages.length+' → '+fmtWeight(e.reentry.target.weight)+'kg</span>'
-        : e.adviceNote ? ' <span style="color:var(--accent)" title="'+escapeHtml(e.adviceNote)+'">💡</span>' : '';
+        : activeAdviceNote(e, t.id) ? ' <span style="color:var(--accent)" title="'+escapeHtml(e.adviceNote)+'">💡</span>' : '';
       return escapeHtml(ex.name)+' — '+cfgSummary(e)+tag;
     }).join('<br>');
     return '<div class="template-card">'+
@@ -4741,7 +4757,8 @@ function renderSessionExercises() {
         // 4.12: consiglio applicato alla scheda e consiglio ancora da applicare.
         var advTxt = '';
         var tplC = sessionTplId ? findTemplateExerciseCfg(sessionTplId, ex.config) : null;
-        var advNote = (tplC && tplC.reentry) ? reentryNote(tplC) : (ex.config.adviceNote || '');
+        var advNote = (tplC && tplC.reentry) ? reentryNote(tplC)
+          : tplC ? activeAdviceNote(tplC, sessionTplId) : (ex.config.adviceNote || '');
         if (advNote) advTxt += '<div style="margin-bottom:3px;color:var(--accent);font-size:11px;font-weight:600">💡 '+escapeHtml(advNote)+'</div>';
         var pend = pendingAdvice[ex.config.templateExerciseId] || pendingAdvice[ex.config.exerciseId];
         if (pend) advTxt += '<div style="margin-bottom:3px;color:#ff9f43;font-size:11px;font-weight:600">🔔 Consiglio non ancora applicato: '+escapeHtml(adviceShort(pend))+' (in Home)</div>';
@@ -5876,8 +5893,9 @@ function confirmFinishSession() {
         } else if (cfg.reentry) {
           handledCfg[cfg.id||cfg.exerciseId] = true;   // rientro in corso, tappa non completata
         }
-        // Il messaggio di fine rientro serve una volta sola.
-        else if (didWork && /^Rientro (completato|chiuso)/.test(cfg.adviceNote||'')) delete cfg.adviceNote;
+        // La nota del consiglio serviva per questo allenamento: fatto, si toglie.
+        // Se serve, il consiglio successivo ne scrive una nuova qui sotto.
+        else if (didWork) delete cfg.adviceNote;
         return;
       }
       // Decisione esplicita con "Modifica": vince su un eventuale rientro.
@@ -6580,7 +6598,7 @@ function confirmDeleteSession() {
 // ============================================================
 // PROFILO
 // ============================================================
-var APP_VERSION = '5.0.0';
+var APP_VERSION = '5.0.1';
 
 // Controllo aggiornamenti. Su iPhone la PWA può restare "congelata" in memoria
 // per giorni e continuare a mostrare una versione vecchia dell'app. Quando
